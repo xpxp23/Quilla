@@ -1,3 +1,5 @@
+import { activateDialog } from "./dialog-focus";
+
 /**
  * 优雅的非阻塞全局轻提示 (Toast Notification)，彻底替代生硬的浏览器原生 alert()
  */
@@ -15,6 +17,7 @@ export function showToast(
   }
 
   const toast = document.createElement("div");
+  toast.setAttribute("role", type === "error" ? "alert" : "status");
   toast.className = `ty-toast ty-toast-${type}`;
   const iconSvg =
     type === "error"
@@ -36,158 +39,118 @@ export function showToast(
   }, durationMs);
 }
 
-/**
- * 弹出非阻塞删除确认模态框，彻底替代原生 confirm()
- */
-export function showDeleteConfirmDialog(itemName: string): Promise<boolean> {
+type SaveChoice = "save" | "discard" | "cancel";
+let cancelActive: (() => void) | null = null;
+
+/** 新请求替换旧请求时，先以取消结束旧 Promise，而不是直接移除 DOM。 */
+function askConfirmation<T>(options: {
+  id: string;
+  title: string;
+  question: string;
+  description: string;
+  buttons: { id: string; style: string; text: string; value: T }[];
+  cancel: T;
+}): Promise<T> {
+  cancelActive?.();
   return new Promise((resolve) => {
-    const existing = document.getElementById("ty-delete-confirm-modal");
-    if (existing) existing.remove();
-
     const overlay = document.createElement("div");
-    overlay.id = "ty-delete-confirm-modal";
+    overlay.id = options.id;
     overlay.className = "ty-modal-overlay";
-
     overlay.innerHTML = `
-      <div class="ty-modal-card save-confirm-dialog" role="dialog" aria-modal="true">
-        <div class="save-dialog-header">删除确认</div>
+      <div class="ty-modal-card save-confirm-dialog" role="alertdialog" aria-modal="true"
+           aria-labelledby="confirm-question" aria-describedby="confirm-description">
+        <div class="save-dialog-header"></div>
         <div class="save-dialog-body">
-          <div class="save-dialog-primary-text">确定要永久删除 “${itemName.replace(/</g, "&lt;")}” 吗？</div>
-          <div class="save-dialog-secondary-text">此操作将直接从磁盘移除该项，无法撤销。</div>
+          <div class="save-dialog-primary-text" id="confirm-question"></div>
+          <div class="save-dialog-secondary-text" id="confirm-description"></div>
         </div>
-        <div class="save-dialog-footer">
-          <div class="save-footer-left"></div>
-          <div class="save-footer-right" style="display:flex; gap: 8px;">
-            <button type="button" class="save-dialog-btn btn-cancel" id="del-dlg-btn-cancel">取消</button>
-            <button type="button" class="save-dialog-btn btn-danger" id="del-dlg-btn-confirm">确认删除</button>
-          </div>
-        </div>
+        <div class="save-dialog-footer"></div>
       </div>
     `;
-
-    document.body.appendChild(overlay);
-
-    const cleanup = () => {
-      window.removeEventListener("keydown", onKeyDown, true);
+    overlay.querySelector(".save-dialog-header")!.textContent = options.title;
+    overlay.querySelector("#confirm-question")!.textContent = options.question;
+    overlay.querySelector("#confirm-description")!.textContent = options.description;
+    const footer = overlay.querySelector(".save-dialog-footer")!;
+    const finish = (choice: T) => {
+      if (cancelActive !== cancel) return;
+      cancelActive = null;
+      releaseFocus();
       overlay.remove();
+      resolve(choice);
     };
-
-    const finish = (ok: boolean) => {
-      cleanup();
-      resolve(ok);
-    };
-
-    const confirmBtn = overlay.querySelector("#del-dlg-btn-confirm") as HTMLButtonElement;
-    const cancelBtn = overlay.querySelector("#del-dlg-btn-cancel") as HTMLButtonElement;
-
-    confirmBtn.addEventListener("click", () => finish(true));
-    cancelBtn.addEventListener("click", () => finish(false));
-    overlay.addEventListener("mousedown", (e) => {
-      if (e.target === overlay) finish(false);
+    const cancel = () => finish(options.cancel);
+    const buttons = options.buttons.map(({ id, style, text, value }) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.id = id;
+      button.className = "save-dialog-btn " + style;
+      button.textContent = text;
+      button.addEventListener("click", () => finish(value));
+      footer.appendChild(button);
+      return button;
     });
 
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+    const cancelBtn = buttons.find((_, i) => options.buttons[i].value === options.cancel);
+    overlay.addEventListener("click", (e) => {
+      // 点击正文或选择文件名后，不把焦点留在不可逆操作上。
+      if (!(e.target as HTMLElement).closest("button")) cancelBtn?.focus();
+    });
+    overlay.addEventListener("mousedown", (e) => {
+      if (e.target === overlay) {
         e.preventDefault();
-        e.stopPropagation();
-        finish(false);
-      } else if (e.key === "Enter") {
-        // 仅当焦点显式位于「确认删除」按钮上时回车才执行不可逆删除，避免误按回车毁文件
-        if (document.activeElement === confirmBtn) {
-          e.preventDefault();
-          e.stopPropagation();
-          finish(true);
-        } else if (document.activeElement === cancelBtn) {
-          e.preventDefault();
-          e.stopPropagation();
-          finish(false);
-        }
+        cancel();
       }
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    // 默认聚焦安全的「取消」按钮
-    setTimeout(() => cancelBtn?.focus(), 20);
+    });
+    // 让按钮原生处理 Enter / Space，绝不能把「取消」上的回车解释成「保存」。
+    overlay.addEventListener("keydown", (e) => {
+      if ((e.key === "Enter" || e.key === " ") && (e.repeat || e.isComposing || e.keyCode === 229)) {
+        e.preventDefault();
+      }
+    });
+    cancelActive = cancel;
+    const releaseFocus = activateDialog(overlay, buttons[0], cancel);
   });
 }
 
-/**
- * 弹出 Typora / Word 风格的保存确认弹窗
- * 返回:
- * - "save": 用户确认保存
- * - "discard": 放弃更改
- * - "cancel": 取消当前动作，留在原文档
- */
-export function showSaveConfirmDialog(options?: {
-  fileName?: string;
-}): Promise<"save" | "discard" | "cancel"> {
-  return new Promise((resolve) => {
-    const existing = document.getElementById("ty-save-confirm-modal");
-    if (existing) existing.remove();
+export function showDeleteConfirmDialog(itemName: string): Promise<boolean> {
+  return askConfirmation({
+    id: "ty-delete-confirm-modal",
+    title: "删除确认",
+    question: `确定要永久删除“${itemName}”吗？`,
+    description: "该项将从磁盘移除，无法撤销。",
+    buttons: [
+      { id: "del-dlg-btn-cancel", style: "btn-cancel", text: "取消", value: false },
+      { id: "del-dlg-btn-confirm", style: "btn-danger", text: "永久删除", value: true },
+    ],
+    cancel: false,
+  });
+}
 
-    const fileName = (options?.fileName || "当前文档").replace(/</g, "&lt;");
+export function showSaveConfirmDialog(options?: { fileName?: string }): Promise<SaveChoice> {
+  return askConfirmation<SaveChoice>({
+    id: "ty-save-confirm-modal",
+    title: "保存",
+    question: "是否保存更改？",
+    description: `如果不保存，你对“${options?.fileName || "当前文档"}”的更改将会丢失。`,
+    buttons: [
+      { id: "save-dlg-btn-save", style: "btn-save", text: "保存", value: "save" },
+      { id: "save-dlg-btn-discard", style: "btn-discard", text: "放弃更改", value: "discard" },
+      { id: "save-dlg-btn-cancel", style: "btn-cancel", text: "取消", value: "cancel" },
+    ],
+    cancel: "cancel",
+  });
+}
 
-    const overlay = document.createElement("div");
-    overlay.id = "ty-save-confirm-modal";
-    overlay.className = "ty-modal-overlay";
-
-    overlay.innerHTML = `
-      <div class="ty-modal-card save-confirm-dialog" role="dialog" aria-modal="true">
-        <div class="save-dialog-header">保存</div>
-        <div class="save-dialog-body">
-          <div class="save-dialog-primary-text">是否保存更改？</div>
-          <div class="save-dialog-secondary-text">如果不保存，您对 “${fileName}” 的更改将会丢失。</div>
-        </div>
-        <div class="save-dialog-footer">
-          <div class="save-footer-left">
-            <button type="button" class="save-dialog-btn btn-save" id="save-dlg-btn-save">保存</button>
-            <button type="button" class="save-dialog-btn btn-discard" id="save-dlg-btn-discard">放弃更改</button>
-          </div>
-          <div class="save-footer-right">
-            <button type="button" class="save-dialog-btn btn-cancel" id="save-dlg-btn-cancel">取消</button>
-          </div>
-        </div>
-      </div>
-    `;
-
-    document.body.appendChild(overlay);
-
-    const cleanup = () => {
-      window.removeEventListener("keydown", onKeyDown, true);
-      overlay.remove();
-    };
-
-    const handleChoice = (choice: "save" | "discard" | "cancel") => {
-      cleanup();
-      resolve(choice);
-    };
-
-    const saveBtn = overlay.querySelector("#save-dlg-btn-save") as HTMLButtonElement;
-    const discardBtn = overlay.querySelector("#save-dlg-btn-discard") as HTMLButtonElement;
-    const cancelBtn = overlay.querySelector("#save-dlg-btn-cancel") as HTMLButtonElement;
-
-    saveBtn.addEventListener("click", () => handleChoice("save"));
-    discardBtn.addEventListener("click", () => handleChoice("discard"));
-    cancelBtn.addEventListener("click", () => handleChoice("cancel"));
-
-    overlay.addEventListener("mousedown", (e) => {
-      if (e.target === overlay) {
-        handleChoice("cancel");
-      }
-    });
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        handleChoice("cancel");
-      } else if (e.key === "Enter") {
-        e.preventDefault();
-        e.stopPropagation();
-        handleChoice("save");
-      }
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-
-    setTimeout(() => saveBtn?.focus(), 20);
+export function showAssetCleanupConfirmDialog(directory: string): Promise<boolean> {
+  return askConfirmation({
+    id: "ty-cleanup-confirm-modal",
+    title: "整理图片资源",
+    question: "将未检测到引用的图片移到隔离目录？",
+    description: `扫描范围：${directory}\n图片会保留在此目录下的 .quilla-quarantine/ 中。扫描只读取磁盘上的文档，请先保存其他窗口中的更改。`,
+    buttons: [
+      { id: "cleanup-cancel", style: "btn-cancel", text: "取消", value: false },
+      { id: "cleanup-confirm", style: "btn-save", text: "移至隔离目录", value: true },
+    ],
+    cancel: false,
   });
 }
