@@ -1,7 +1,7 @@
 use crate::buffer::{DocumentBuffer, HeadingItem, TextDelta};
 use crate::safe_io::{DraftSnapshotRecord, HistorySnapshotRecord, SafeIO};
 use crate::search::{
-    BacklinkOverview, KnowledgeGraphData, SearchEngine, SearchMatch, TagSummary, WorkspaceIndex,
+    BacklinkOverview, KnowledgeGraphData, SearchMatch, TagSummary, WorkspaceIndex,
 };
 use crate::watcher::WorkspaceWatcher;
 use base64::prelude::*;
