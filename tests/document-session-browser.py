@@ -21,9 +21,13 @@ STUB = r"""
       switch (command) {
         case "select_open_file_path": return f.nextOpen;
         case "select_save_file_path": return new Promise(resolve => f.picker = resolve);
-        case "get_cli_open_file": return null;
+        case "get_cli_open_files": return f.cliFiles ?? [];
         case "check_is_directory": return false;
-        case "read_file_content": return f.contents[args.path] ?? "";
+        case "read_file_content":
+          if (f.cliFiles && args.path === f.cliFiles[0]) {
+            await new Promise(resolve => f.releaseFirstRead = resolve);
+          }
+          return f.contents[args.path] ?? "";
         case "read_heading_section": return "source: " + args.path;
         case "get_runtime_platform_info": return {
           platform: "linux", arch: "x86_64", distro_name: "Kylin", logical_cores: 2,
@@ -55,6 +59,27 @@ def open_file(page, path):
     page.evaluate("(path) => fixture.nextOpen = path", path)
     press(page, "Control+o")
     expect(page.locator(".doc-tab-item.active .doc-tab-title")).to_have_text(path.split("/")[-1])
+
+
+def test_desktop_open_queue(page):
+    page.add_init_script(f"({STUB})(); " + """
+      fixture.cliFiles = ["/home/k/Note.md", "/home/k/note.md"];
+      fixture.contents["/home/k/中文 空格.md"] = "Chinese";
+      fixture.contents["/home/k/%20.md"] = "Literal %20";
+    """)
+    page.goto(os.environ.get("QUILLA_TEST_URL", "http://127.0.0.1:1420"))
+    page.wait_for_function("typeof fixture.releaseFirstRead === 'function'")
+    page.evaluate("""() => {
+      fixture.events["quilla-open-external-file"]({
+        payload: ["/home/k/中文 空格.md", "/home/k/%20.md"]
+      });
+      fixture.releaseFirstRead();
+    }""")
+    expect(page.locator(".doc-tab-title")).to_have_text(
+        ["Note.md", "note.md", "中文 空格.md", "%20.md"]
+    )
+    expect(page.locator("#write .cm-content")).to_contain_text("Literal %20")
+    page.close()
 
 
 def test_app(page):
@@ -179,6 +204,7 @@ if __name__ == "__main__":
             executable_path=os.environ.get("CHROMIUM_EXECUTABLE"), headless=True
         )
         try:
+            test_desktop_open_queue(browser.new_page())
             test_app(browser.new_page())
             print("Document session browser regressions passed.")
         finally:
