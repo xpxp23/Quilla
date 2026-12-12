@@ -1,3 +1,4 @@
+import { pathKey } from "../utils/path-key";
 import { invoke } from "@tauri-apps/api/core";
 import { showDeleteConfirmDialog, showToast } from "./save-dialog";
 
@@ -376,8 +377,8 @@ export function renderFileTree(
       label.title = item.name;
 
       row.dataset.path = item.path;
-      const normalizedPath = item.path.replace(/\\/g, "/").toLowerCase();
-      const normalizedActive = (options.activeFilePath || "").replace(/\\/g, "/").toLowerCase();
+      const normalizedPath = pathKey(item.path);
+      const normalizedActive = pathKey(options.activeFilePath || "");
       if (normalizedActive && normalizedActive === normalizedPath) {
         row.classList.add("active");
       }
@@ -413,12 +414,12 @@ export function syncActiveTreeItem(
   activeFilePath: string | null
 ) {
   if (!container) return;
-  const normalizedActive = (activeFilePath || "").replace(/\\/g, "/").toLowerCase();
+  const normalizedActive = pathKey(activeFilePath || "");
   const treeItems = container.querySelectorAll<HTMLElement>(".tree-item");
   let activeRow: HTMLElement | null = null;
 
   treeItems.forEach((row) => {
-    const rowPath = (row.dataset.path || "").replace(/\\/g, "/").toLowerCase();
+    const rowPath = pathKey(row.dataset.path || "");
     if (normalizedActive && rowPath && rowPath === normalizedActive) {
       row.classList.add("active");
       activeRow = row;

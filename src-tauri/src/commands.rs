@@ -16,14 +16,13 @@ use crate::Emitter;
 use tauri::{Manager, State};
 
 fn normalize_buffer_path_key(raw: &str) -> String {
-    let unified = raw.replace('\\', "/");
     #[cfg(target_os = "windows")]
     {
-        unified.to_lowercase()
+        raw.replace('\\', "/").to_lowercase()
     }
     #[cfg(not(target_os = "windows"))]
     {
-        unified
+        raw.to_owned()
     }
 }
 
@@ -81,8 +80,10 @@ pub struct FileItem {
 pub struct OrphanCleanupResult {
     #[serde(rename = "removedCount")]
     pub removed_count: usize,
-    #[serde(rename = "freedBytes")]
-    pub freed_bytes: u64,
+    #[serde(rename = "quarantinePath")]
+    pub quarantine_path: Option<String>,
+    #[serde(rename = "failedCount")]
+    pub failed_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -242,6 +243,7 @@ pub fn get_runtime_platform_info() -> RuntimePlatformInfo {
 pub async fn save_file_content(
     path: String,
     content: String,
+    expected_content: Option<String>,
     window: tauri::Window,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
@@ -250,20 +252,34 @@ pub async fn save_file_content(
     let content_for_io = content.clone();
     let idx_clone = state.workspace_index.clone();
     tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
-        SafeIO::atomic_write(&path_for_io, &content_for_io)
-            .map_err(|e| format!("写入失败: {}", e))?;
+        {
+            static DOCUMENT_WRITE_LOCK: Mutex<()> = Mutex::new(());
+            let _guard = DOCUMENT_WRITE_LOCK.lock().map_err(|e| e.to_string())?;
+            if let Some(expected) = expected_content {
+                let matches_disk = fs::read_to_string(&path_for_io)
+                    .map(|disk| disk == expected)
+                    .unwrap_or(false);
+                if !matches_disk {
+                    return Err("QUILLA_FILE_CHANGED: 文件在编辑后被更改、删除或无法读取".into());
+                }
+            }
+            SafeIO::atomic_write(&path_for_io, &content_for_io)
+                .map_err(|e| format!("写入失败: {}", e))?;
+        }
         idx_clone.update_single_file(Path::new(&path_for_io), Some(&content_for_io));
+        let _ = SafeIO::save_file_history_snapshot(
+            &path_for_io,
+            &content_for_io,
+            Some("保存文档".to_string()),
+        );
         Ok(())
     })
     .await
     .map_err(|e| format!("后台保存任务异常: {}", e))??;
     state.workspace_watcher.mark_self_save();
 
-    // 自动记录本地时间机器 (Time Machine) 版本历史快照
-    let _ = SafeIO::save_file_history_snapshot(&path, &content, Some("保存文档".to_string()));
-
     if let Ok(mut map) = state.document_buffers.lock() {
-        let key = format!("{}::{}", window.label(), path.replace('\\', "/").to_lowercase());
+        let key = format!("{}::{}", window.label(), normalize_buffer_path_key(&path));
         let buf = map.entry(key).or_default();
         buf.set_text(&content);
         buf.mark_clean();
@@ -318,7 +334,7 @@ pub fn read_file_content(
 ) -> Result<String, String> {
     let content = fs::read_to_string(&path).map_err(|e| format!("读取失败: {}", e))?;
     if let Ok(mut map) = state.document_buffers.lock() {
-        let key = format!("{}::{}", window.label(), path.replace('\\', "/").to_lowercase());
+        let key = format!("{}::{}", window.label(), normalize_buffer_path_key(&path));
         let buf = map.entry(key).or_default();
         buf.set_text(&content);
         buf.mark_clean();
@@ -361,7 +377,7 @@ pub async fn sync_document_buffer(
                 buf.set_text(full_text);
             }
 
-            if should_persist_disk && final_content.is_empty() {
+            if should_persist_disk && content.is_none() {
                 final_content = buf.get_text();
             }
 
@@ -377,7 +393,7 @@ pub async fn sync_document_buffer(
 
     if should_persist_disk {
         if let Some(id) = file_id {
-            if id != "memory_only" && !final_content.is_empty() {
+            if id != "memory_only" && (file_path.is_some() || !final_content.is_empty()) {
                 let _ = tauri::async_runtime::spawn_blocking(move || {
                     let _ = SafeIO::save_draft_snapshot(&id, file_path, &final_content, title);
                 })
@@ -536,6 +552,7 @@ pub fn close_workspace_watcher(window: tauri::Window, state: State<'_, AppState>
 #[tauri::command]
 pub async fn list_workspace_files(
     root: String,
+    tree_only: Option<bool>,
     window: tauri::Window,
     app: tauri::AppHandle,
     state: State<'_, AppState>,
@@ -545,26 +562,28 @@ pub async fn list_workspace_files(
         return Err("无效的工作区目录路径".to_string());
     }
 
-    let label = window.label().to_string();
-    if let Ok(mut map) = state.window_workspaces.lock() {
-        map.insert(label.clone(), root.clone());
-    }
-    if let Ok(mut ws) = state.current_workspace.lock() {
-        *ws = Some(root.clone());
-    }
-    state.workspace_watcher.watch_directory(
-        &label,
-        &root,
-        app,
-        state.workspace_index.clone(),
-    );
+    if !tree_only.unwrap_or(false) {
+        let label = window.label().to_string();
+        if let Ok(mut map) = state.window_workspaces.lock() {
+            map.insert(label.clone(), root.clone());
+        }
+        if let Ok(mut ws) = state.current_workspace.lock() {
+            *ws = Some(root.clone());
+        }
+        state.workspace_watcher.watch_directory(
+            &label,
+            &root,
+            app,
+            state.workspace_index.clone(),
+        );
 
-    // 后台线程增量预热内存倒排索引（仅重扫 mtime 变化的文件）
-    let idx_clone = state.workspace_index.clone();
-    let root_clone = root_path.to_path_buf();
-    std::thread::spawn(move || {
-        let _ = idx_clone.refresh_workspace_incremental(&root_clone);
-    });
+        // 后台线程增量预热内存倒排索引（仅重扫 mtime 变化的文件）
+        let idx_clone = state.workspace_index.clone();
+        let root_clone = root_path.to_path_buf();
+        std::thread::spawn(move || {
+            let _ = idx_clone.refresh_workspace_incremental(&root_clone);
+        });
+    }
 
     const MAX_DEPTH: usize = 8;
     const MAX_ITEMS: usize = 3500;
@@ -651,8 +670,12 @@ pub async fn list_workspace_files(
         items
     }
 
-    let mut count = 0;
-    Ok(build_tree(root_path, 0, &mut count))
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut count = 0;
+        build_tree(Path::new(&root), 0, &mut count)
+    })
+    .await
+    .map_err(|err| format!("列出工作区文件失败: {}", err))
 }
 
 #[tauri::command]
@@ -1952,85 +1975,17 @@ pub fn delete_path(path: String, state: State<'_, AppState>) -> Result<(), Strin
         fs::remove_dir_all(p).map_err(|e| format!("删除文件夹失败: {}", e))?;
         state.workspace_index.remove_path(p);
     } else {
-        // 读取被删除文档引用的本地图片，并在删除文档后自动清理其专属 .assets 文件夹或共享 assets/ 下的孤儿图片
-        let parent_dir = p.parent().map(|d| d.to_path_buf());
-        let doc_stem = p
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .map(|s| s.to_string());
-        let referenced_imgs = fs::read_to_string(p)
-            .map(|c| extract_referenced_image_filenames(&c))
-            .unwrap_or_default();
-
+        // Deleting one selected document must not delete sibling assets:
+        // a different note (including another workspace) may reference them.
         fs::remove_file(p).map_err(|e| format!("删除文件失败: {}", e))?;
         state.workspace_index.remove_path(p);
-
-        if let Some(parent) = parent_dir {
-            // 1. 若存在专属 <stem>.assets 目录，直接一并清理
-            if let Some(stem) = doc_stem {
-                let dedicated_assets = parent.join(format!("{}.assets", stem));
-                if dedicated_assets.exists() && dedicated_assets.is_dir() {
-                    let _ = fs::remove_dir_all(&dedicated_assets);
-                }
-            }
-
-            // 2. 若被删文档引用了共享 assets/ 下的图片，检查同目录其余 .md 是否仍引用该图片，若无则清理孤儿图片
-            if !referenced_imgs.is_empty() {
-                let shared_assets = parent.join("assets");
-                if shared_assets.exists() && shared_assets.is_dir() {
-                    let mut still_used = HashSet::new();
-                    let scan_root = state
-                        .current_workspace
-                        .lock()
-                        .ok()
-                        .and_then(|g| g.clone())
-                        .map(PathBuf::from)
-                        .unwrap_or_else(|| parent.clone());
-                    for md_file in SearchEngine::collect_markdown_files(&scan_root) {
-                        if let Ok(c) = fs::read_to_string(&md_file) {
-                            for name in extract_referenced_image_filenames(&c) {
-                                still_used.insert(name);
-                            }
-                        }
-                    }
-                    for img_name in referenced_imgs {
-                        if !still_used.contains(&img_name) {
-                            let candidate = shared_assets.join(&img_name);
-                            if candidate.exists() && candidate.is_file() {
-                                let _ = fs::remove_file(&candidate);
-                            } else if let Ok(entries) = fs::read_dir(&shared_assets) {
-                                // 兼容 Linux (ext4/xfs) 大小写敏感文件系统下大写图片扩展名或文件名的清理
-                                for entry in entries.flatten() {
-                                    let ep = entry.path();
-                                    if ep.is_file() {
-                                        let ename = ep
-                                            .file_name()
-                                            .unwrap_or_default()
-                                            .to_string_lossy()
-                                            .to_lowercase();
-                                        if ename == img_name {
-                                            let _ = fs::remove_file(&ep);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if let Ok(mut rem) = fs::read_dir(&shared_assets) {
-                        if rem.next().is_none() {
-                            let _ = fs::remove_dir(&shared_assets);
-                        }
-                    }
-                }
-            }
-        }
     }
     Ok(())
 }
 
-/// 扫描并清理当前工作区（或当前文档所在目录）下未被任何 Markdown 文档引用的 .assets / assets 孤儿图片
+/// 将疑似无引用图片移动到隔离目录；不清空隔离目录，也不删除原资源目录。
 #[tauri::command]
-pub fn cleanup_orphan_assets(
+pub async fn cleanup_orphan_assets(
     current_file_path: Option<String>,
     window: tauri::Window,
     state: State<'_, AppState>,
@@ -2041,93 +1996,118 @@ pub fn cleanup_orphan_assets(
         .map(|p| p.to_string_lossy().to_string());
     let root_str = resolve_window_workspace(&window, &state)
         .or(inferred_root)
-        .ok_or_else(|| "请先打开工作区或保存当前文档后再执行孤儿图片清理".to_string())?;
+        .ok_or_else(|| "请先打开工作区或保存当前文档后再扫描图片".to_string())?;
+    let root = fs::canonicalize(root_str).map_err(|e| format!("无法读取目标目录: {}", e))?;
+    tauri::async_runtime::spawn_blocking(move || quarantine_orphan_assets(&root))
+        .await
+        .map_err(|e| format!("图片扫描任务异常: {}", e))?
+}
 
-    let root_path = Path::new(&root_str);
-    if !root_path.exists() {
-        return Err("目标目录不存在".to_string());
-    }
+fn quarantine_orphan_assets(root: &Path) -> Result<OrphanCleanupResult, String> {
+    let walker = ignore::WalkBuilder::new(root)
+        .hidden(false)
+        .ignore(false)
+        .git_ignore(false)
+        .git_global(false)
+        .git_exclude(false)
+        .follow_links(false)
+        .filter_entry(|entry| {
+            entry.depth() == 0 ||
+                !matches!(entry.file_name().to_str(), Some(".git" | ".quilla-quarantine" | "node_modules" | "target"))
+        })
+        .build();
 
-    state.workspace_watcher.mark_self_save();
-
-    let md_files = SearchEngine::collect_markdown_files(root_path);
     let mut all_referenced = HashSet::new();
-    for md in &md_files {
-        if let Ok(content) = fs::read_to_string(md) {
-            for fname in extract_referenced_image_filenames(&content) {
-                all_referenced.insert(fname);
+    let mut candidates = Vec::new();
+    const IMG_EXTS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico", "avif"];
+    for entry in walker {
+        let entry = entry.map_err(|e| format!("目录扫描不完整，未移动任何图片: {}", e))?;
+        if !entry.file_type().is_some_and(|file_type| file_type.is_file()) {
+            continue;
+        }
+        let path = entry.path();
+        let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        if matches!(extension.as_str(), "md" | "markdown" | "mdown" | "mkd" | "txt") {
+            let content = fs::read_to_string(path)
+                .map_err(|e| format!("无法读取 {}，未移动任何图片: {}", path.display(), e))?;
+            all_referenced.extend(extract_referenced_image_filenames(&content));
+        } else if IMG_EXTS.contains(&extension.as_str()) {
+            let asset_parent = path.parent().and_then(Path::file_name)
+                .and_then(|part| part.to_str()).unwrap_or("").to_ascii_lowercase();
+            if asset_parent == "assets" || asset_parent.ends_with(".assets") {
+                candidates.push(path.to_owned());
             }
         }
     }
-
-    let mut asset_dirs: Vec<PathBuf> = Vec::new();
-    fn collect_asset_dirs(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
-        if depth > 6 {
-            return;
-        }
-        if let Ok(entries) = fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.is_dir() {
-                    let name = p
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .to_lowercase();
-                    if name == "assets" || name.ends_with(".assets") {
-                        out.push(p);
-                    } else if !name.starts_with('.') && name != "node_modules" && name != "target" {
-                        collect_asset_dirs(&p, depth + 1, out);
-                    }
-                }
-            }
-        }
+    candidates.retain(|path| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+        !all_referenced.contains(&name)
+    });
+    if candidates.is_empty() {
+        return Ok(OrphanCleanupResult { removed_count: 0, quarantine_path: None, failed_count: 0 });
     }
-    collect_asset_dirs(root_path, 0, &mut asset_dirs);
-
-    let mut removed_count = 0usize;
-    let mut freed_bytes = 0u64;
-    static IMG_EXTS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico", "avif"];
-
-    for adir in asset_dirs {
-        if let Ok(entries) = fs::read_dir(&adir) {
-            for entry in entries.flatten() {
-                let fp = entry.path();
-                if !fp.is_file() {
-                    continue;
-                }
-                let is_img = fp.extension().map_or(false, |ext| {
-                    let e = ext.to_string_lossy().to_lowercase();
-                    IMG_EXTS.contains(&e.as_str())
-                });
-                if !is_img {
-                    continue;
-                }
-                let fname = fp
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_lowercase();
-                if !all_referenced.contains(&fname) {
-                    let sz = fs::metadata(&fp).map(|m| m.len()).unwrap_or(0);
-                    if fs::remove_file(&fp).is_ok() {
-                        removed_count += 1;
-                        freed_bytes += sz;
-                    }
-                }
-            }
-        }
-        if let Ok(mut rem) = fs::read_dir(&adir) {
-            if rem.next().is_none() {
-                let _ = fs::remove_dir(&adir);
-            }
-        }
+    let quarantine_root = root.join(".quilla-quarantine");
+    if fs::symlink_metadata(&quarantine_root).is_ok_and(|meta| !meta.is_dir()) {
+        return Err("隔离目录不是普通目录，未移动任何图片".into());
     }
-
+    fs::create_dir_all(&quarantine_root).map_err(|e| format!("无法创建隔离目录: {}", e))?;
+    let destination = tempfile::Builder::new().prefix("images-").tempdir_in(quarantine_root)
+        .map_err(|e| format!("无法创建隔离批次: {}", e))?.keep();
+    let mut removed_count = 0;
+    let mut failed_count = 0;
+    for source in candidates {
+        let moved = source.strip_prefix(root).ok().and_then(|relative| {
+            let to = destination.join(relative);
+            fs::create_dir_all(to.parent()?).ok()?;
+            fs::rename(&source, to).ok()
+        });
+        if moved.is_some() { removed_count += 1; } else { failed_count += 1; }
+    }
     Ok(OrphanCleanupResult {
         removed_count,
-        freed_bytes,
+        quarantine_path: Some(destination.to_string_lossy().into_owned()),
+        failed_count,
     })
+}
+
+#[cfg(test)]
+mod quarantine_tests {
+    use super::*;
+
+    #[test]
+    fn preserves_referenced_images_and_quarantines_only_the_candidate() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let assets = root.join("nested").join("Note.assets");
+        fs::create_dir_all(&assets).unwrap();
+        fs::write(assets.join("in-use.png"), "keep").unwrap();
+        fs::write(assets.join("unused.png"), "restore").unwrap();
+        fs::write(
+            root.join("Readme.md"),
+            "![caption](nested/Note.assets/in-use.png)",
+        ).unwrap();
+        let result = quarantine_orphan_assets(root).unwrap();
+        assert_eq!(result.removed_count, 1);
+        assert_eq!(result.failed_count, 0);
+        assert_eq!(fs::read_to_string(assets.join("in-use.png")).unwrap(), "keep");
+        assert!(!assets.join("unused.png").exists());
+        let quarantined = PathBuf::from(result.quarantine_path.unwrap())
+            .join("nested").join("Note.assets").join("unused.png");
+        assert_eq!(fs::read_to_string(quarantined).unwrap(), "restore");
+    }
+
+    #[test]
+    fn scan_error_preserves_all_assets() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        fs::create_dir(root.join("assets")).unwrap();
+        let image = root.join("assets/a.png");
+        fs::write(&image, "keep").unwrap();
+        fs::write(root.join("note.md"), [0xff]).unwrap();
+        assert!(quarantine_orphan_assets(root).is_err());
+        assert_eq!(fs::read_to_string(&image).unwrap(), "keep");
+        assert!(!root.join(".quilla-quarantine").exists());
+    }
 }
 
 /// 实时检测操作系统中 Quilla 的默认打开程序关联状态与右键菜单挂载状态 (v0.9 Typora 同款状态感知 & v0.13.0 银河麒麟 UKUI/Peony 增强)

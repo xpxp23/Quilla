@@ -1,9 +1,13 @@
+import { documentTextMatches } from "../utils/document-text";
+import { pathKey } from "../utils/path-key";
 import { ChangeSet, EditorState, Transaction } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { invoke } from "@tauri-apps/api/core";
 import {
   createEditor,
   createEditorStateForView,
+  adaptEditorStateForView,
+  flushPendingEditorChanges,
   isTypewriterModeActive,
   toggleTypewriterMode,
   isFocusModeActive,
@@ -341,6 +345,40 @@ export class TabsManager {
     );
   }
 
+  public flushTabEdits(tab: DocumentTab) {
+    if (tab.id === this.activeTabId) {
+      const primary = this.callbacks.getPrimaryView();
+      if (primary) flushPendingEditorChanges(primary);
+    }
+    if (this.splitActive && tab.id === this.secondaryTabId && this.secondaryView) {
+      flushPendingEditorChanges(this.secondaryView);
+    }
+  }
+
+  public getTabDocument(tab: DocumentTab) {
+    if (tab.id === this.activeTabId) {
+      return this.callbacks.getPrimaryView()?.state.doc ?? tab.editorState.doc;
+    }
+    if (this.splitActive && tab.id === this.secondaryTabId && this.secondaryView) return this.secondaryView.state.doc;
+    return tab.editorState.doc;
+  }
+
+  public replaceTabDocument(tab: DocumentTab, text: string) {
+    const primary = tab.id === this.activeTabId ? this.callbacks.getPrimaryView() : null;
+    const secondary = this.splitActive && tab.id === this.secondaryTabId ? this.secondaryView : null;
+    const view = primary ?? secondary;
+    const doc = this.getTabDocument(tab);
+    if (view) {
+      view.dispatch({ changes: { from: 0, to: doc.length, insert: text } });
+      tab.editorState = view.state;
+      if (primary && secondary && secondary.state.doc.toString() !== text) {
+        secondary.dispatch({ changes: { from: 0, to: secondary.state.doc.length, insert: text } });
+      }
+    } else {
+      tab.editorState = tab.editorState.update({ changes: { from: 0, to: doc.length, insert: text } }).state;
+    }
+  }
+
   public getAllTabs(): DocumentTab[] {
     return this.tabs;
   }
@@ -352,15 +390,21 @@ export class TabsManager {
   public snapshotActiveTabState() {
     const primaryView = this.callbacks.getPrimaryView();
     const activeTab = this.getActiveTab();
+    if (activeTab) this.flushTabEdits(activeTab);
     if (primaryView && activeTab) {
       activeTab.editorState = primaryView.state;
+      activeTab.isModified = !documentTextMatches(primaryView.state.doc.toString(), activeTab.savedContent);
       activeTab.scrollTop = primaryView.scrollDOM.scrollTop;
       activeTab.foldSnapshot = snapshotFoldState(primaryView);
     }
     if (this.splitActive && this.secondaryView && this.secondaryTabId) {
       const secTab = this.getSecondaryTab();
       if (secTab && secTab.id !== activeTab?.id) {
-        secTab.editorState = this.secondaryView.state;
+        this.flushTabEdits(secTab);
+        secTab.editorState = primaryView
+          ? adaptEditorStateForView(primaryView, this.secondaryView.state)
+          : this.secondaryView.state;
+        secTab.isModified = !documentTextMatches(secTab.editorState.doc.toString(), secTab.savedContent);
         secTab.foldSnapshot = snapshotFoldState(this.secondaryView);
       }
     }
@@ -487,9 +531,9 @@ export class TabsManager {
     const primaryView = this.callbacks.getPrimaryView()!;
     this.snapshotActiveTabState();
 
-    const normTarget = filePath.replace(/\\/g, "/").toLowerCase();
+    const normTarget = pathKey(filePath);
     const existing = this.tabs.find(
-      (t) => t.filePath && t.filePath.replace(/\\/g, "/").toLowerCase() === normTarget
+      (t) => t.filePath && pathKey(t.filePath) === normTarget
     );
     if (existing) {
       this.activateTab(existing.id);
@@ -561,7 +605,7 @@ export class TabsManager {
     this.lastFocusedPane = "primary";
     this.splitContainerEl?.classList.remove("secondary-pane-focused");
 
-    if (this.activeTabId && this.activeTabId !== tabId) {
+    if (this.activeTabId) {
       this.snapshotActiveTabState();
     }
 
@@ -579,7 +623,7 @@ export class TabsManager {
     const wasFC = isFocusModeActive(primaryView);
 
     restoreFoldState(tab.foldSnapshot, primaryView);
-    primaryView.setState(tab.editorState);
+    primaryView.setState(adaptEditorStateForView(primaryView, tab.editorState));
     setViewDocumentPath(primaryView, tab.filePath);
     tab.editorState = primaryView.state;
 
@@ -694,14 +738,16 @@ export class TabsManager {
   public syncExternalFileSaved(filePath: string, newContent: string) {
     const primaryView = this.callbacks.getPrimaryView();
     if (!primaryView) return;
-    const normTarget = filePath.replace(/\\/g, "/").toLowerCase();
+    const normTarget = pathKey(filePath);
 
     for (const tab of this.tabs) {
-      if (!tab.filePath || tab.filePath.replace(/\\/g, "/").toLowerCase() !== normTarget) {
+      if (!tab.filePath || pathKey(tab.filePath) !== normTarget) {
         continue;
       }
-      tab.savedContent = newContent;
-      if (!tab.isModified) {
+      this.flushTabEdits(tab);
+      const currentContent = this.getTabDocument(tab).toString();
+      if (documentTextMatches(currentContent, tab.savedContent)) {
+        tab.savedContent = newContent;
         if (tab.id === this.activeTabId) {
           const curPrimaryDoc = primaryView.state.doc.toString();
           if (curPrimaryDoc !== newContent) {
@@ -734,11 +780,8 @@ export class TabsManager {
           }
         }
       } else {
-        const curDoc =
-          tab.id === this.activeTabId
-            ? primaryView.state.doc.toString()
-            : tab.editorState.doc.toString();
-        tab.isModified = curDoc !== newContent;
+        if (documentTextMatches(currentContent, newContent)) tab.savedContent = newContent;
+        tab.isModified = !documentTextMatches(currentContent, newContent);
       }
     }
     this.renderTabs();
@@ -776,14 +819,15 @@ export class TabsManager {
     tabId: string,
     filePath: string | null,
     title: string,
-    savedContent: string
+    savedContent: string,
+    isModified = false
   ) {
     const target = this.tabs.find((t) => t.id === tabId);
     if (!target) return;
     target.filePath = filePath;
     target.title = title;
     target.savedContent = savedContent;
-    target.isModified = false;
+    target.isModified = isModified;
 
     const primaryView = this.callbacks.getPrimaryView();
     if (primaryView && target.id === this.activeTabId) {
@@ -804,12 +848,12 @@ export class TabsManager {
   }
 
   public handleFileRenamed(oldPath: string, newPath: string) {
-    const normOld = oldPath.replace(/\\/g, "/").toLowerCase();
+    const normOld = pathKey(oldPath);
     const primaryView = this.callbacks.getPrimaryView();
 
     for (const tab of this.tabs) {
       if (!tab.filePath) continue;
-      const normTab = tab.filePath.replace(/\\/g, "/").toLowerCase();
+      const normTab = pathKey(tab.filePath);
       if (normTab === normOld) {
         tab.filePath = newPath;
         tab.title = newPath.split(/[\\/]/).pop() || "未命名.md";
@@ -832,12 +876,12 @@ export class TabsManager {
   }
 
   public handleFileDeleted(deletedPath: string) {
-    const normDel = deletedPath.replace(/\\/g, "/").toLowerCase();
+    const normDel = pathKey(deletedPath);
     const primaryView = this.callbacks.getPrimaryView();
 
     for (const tab of this.tabs) {
       if (!tab.filePath) continue;
-      const normTab = tab.filePath.replace(/\\/g, "/").toLowerCase();
+      const normTab = pathKey(tab.filePath);
       if (normTab === normDel || normTab.startsWith(normDel + "/")) {
         tab.filePath = null;
         tab.isModified = true;
@@ -853,6 +897,7 @@ export class TabsManager {
   }
 
   public toggleSplitView(forceState?: boolean, targetSecondaryTabId?: string) {
+    this.snapshotActiveTabState();
     this.splitActive = forceState !== undefined ? forceState : !this.splitActive;
 
     this.splitContainerEl?.classList.toggle("split-active", this.splitActive);
@@ -867,22 +912,12 @@ export class TabsManager {
     }
 
     if (this.splitActive) {
-      this.snapshotActiveTabState();
-      if (targetSecondaryTabId) {
-        this.secondaryTabId = targetSecondaryTabId;
-      } else if (
-        !this.secondaryTabId ||
-        !this.tabs.some((t) => t.id === this.secondaryTabId)
-      ) {
-        const otherTab = this.tabs.find((t) => t.id !== this.activeTabId);
-        this.secondaryTabId = otherTab ? otherTab.id : this.activeTabId;
-      } else if (this.secondaryTabId === this.activeTabId && this.tabs.length > 1) {
-        const otherTab = this.tabs.find((t) => t.id !== this.activeTabId);
-        if (otherTab) this.secondaryTabId = otherTab.id;
-      }
-
+      const alternative = this.tabs.find((t) => t.id !== this.activeTabId);
+      const current = this.getSecondaryTab();
+      const next = targetSecondaryTabId ||
+        (current && current.id !== this.activeTabId ? current.id : alternative?.id ?? this.activeTabId);
       this.ensureSecondaryEditor();
-      this.setSecondaryTab(this.secondaryTabId);
+      if (next) this.setSecondaryTab(next, false);
       this.renderTabs();
     }
   }
@@ -927,8 +962,13 @@ export class TabsManager {
         const targetTab = this.tabs.find((t) => t.id === this.secondaryTabId);
         if (!targetTab || !this.secondaryView) return;
 
-        targetTab.editorState = this.secondaryView.state;
-        const isDirty = content !== targetTab.savedContent;
+        const primaryForState = this.callbacks.getPrimaryView();
+        if (targetTab.id !== this.activeTabId) {
+          targetTab.editorState = primaryForState
+            ? adaptEditorStateForView(primaryForState, this.secondaryView.state)
+            : this.secondaryView.state;
+        }
+        const isDirty = !documentTextMatches(content, targetTab.savedContent);
         const prevDirty = targetTab.isModified;
         targetTab.isModified = isDirty;
         if (prevDirty !== isDirty) {
@@ -1013,16 +1053,11 @@ export class TabsManager {
     );
   }
 
-  public setSecondaryTab(tabId: string) {
+  public setSecondaryTab(tabId: string, snapshot = true) {
     const target = this.tabs.find((t) => t.id === tabId);
     if (!target) return;
 
-    if (this.secondaryView && this.secondaryTabId && this.secondaryTabId !== tabId) {
-      const prevSec = this.tabs.find((t) => t.id === this.secondaryTabId);
-      if (prevSec && prevSec.id !== this.activeTabId) {
-        prevSec.foldSnapshot = snapshotFoldState(this.secondaryView);
-      }
-    }
+    if (snapshot) this.snapshotActiveTabState();
 
     this.secondaryTabId = target.id;
 
