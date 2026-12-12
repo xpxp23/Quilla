@@ -1247,14 +1247,24 @@ class TransclusionWidget extends WidgetType {
       previewContainer.innerHTML = htmlLines.join("");
     };
 
+    let resolved: { filePath: string | null; content: string } | null = null;
+    let generation = 0;
     const loadContent = () => {
+      const seq = ++generation;
       fetchTransclusionSectionContent(
         this.targetDoc,
         this.heading,
-        view.state.doc.toString()
+        view.state.doc.toString(),
+        getViewDocumentPath(view),
       ).then((res) => {
+        if (seq !== generation || !previewContainer.isConnected) return;
+        resolved = res.found ? res : null;
         if (!res.found) {
-          previewContainer.innerHTML = `<span class="cm-transclusion-missing">未找到目标笔记 “${this.targetDoc}”，点击右上角“跳转源文”可一键创建该笔记</span>`;
+          const hint = document.createElement("span");
+          hint.className = "cm-transclusion-missing";
+          hint.textContent = `找不到唯一的目标笔记“${this.targetDoc}”，请检查链接或从文件树打开`;
+          previewContainer.textContent = "";
+          previewContainer.appendChild(hint);
         } else {
           renderPreviewHtml(res.content);
         }
@@ -1267,6 +1277,12 @@ class TransclusionWidget extends WidgetType {
     header.querySelector('[data-act="sync-edit"]')?.addEventListener("click", (e) => {
       e.stopPropagation();
       if (body.querySelector(".transclusion-inline-editor")) return;
+      const baseline = resolved;
+      const sourcePath = getViewDocumentPath(view);
+      if (!baseline || !this.heading) {
+        showToast("请先定位唯一的笔记标题或块，再同步修改", "info");
+        return;
+      }
 
       const editorWrap = document.createElement("div");
       editorWrap.className = "transclusion-inline-editor";
@@ -1295,17 +1311,22 @@ class TransclusionWidget extends WidgetType {
       };
 
       const commitSync = async () => {
+        if (!editorWrap.isConnected || getViewDocumentPath(view) !== sourcePath) return;
         const newVal = textarea.value;
         const ok = await updateTransclusionSectionContent(
           this.targetDoc,
           this.heading,
           newVal,
-          view
+          view,
+          sourcePath,
+          baseline
         );
         if (ok) {
           closeInlineEditor();
           renderPreviewHtml(newVal);
           showToast(`已双向同步更新源块：${this.displayText}`, "success");
+        } else {
+          showToast("源块已变化或无法唯一定位，未覆盖原文", "error");
         }
       };
 

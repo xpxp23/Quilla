@@ -423,6 +423,7 @@ pub fn update_heading_section(
     path: String,
     heading: Option<String>,
     new_content: String,
+    expected_section: String,
     window: tauri::Window,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
@@ -432,6 +433,11 @@ pub fn update_heading_section(
     }
     let raw = fs::read_to_string(p).map_err(|e| format!("读取目标文件失败: {}", e))?;
     let mut buf = DocumentBuffer::new(&raw);
+    if heading.as_deref().unwrap_or("").trim().is_empty()
+        || buf.extract_section_by_heading(heading.as_deref()).trim() != expected_section.trim()
+    {
+        return Err("源块已变化或无法唯一定位，未覆盖原文".into());
+    }
     let updated_full = buf.update_section_by_heading_or_block(heading.as_deref(), &new_content)?;
 
     state.workspace_watcher.mark_self_save();

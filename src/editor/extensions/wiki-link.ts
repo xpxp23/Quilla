@@ -1,3 +1,4 @@
+import { pathKey } from "../../utils/path-key";
 import { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import { EditorView } from "@codemirror/view";
 import { invoke } from "@tauri-apps/api/core";
@@ -28,6 +29,13 @@ export interface WikiWorkspaceProvider {
   onSearchTag?: (tagName: string) => void;
   onFilterByTag?: (tagName: string) => void;
   onOpenGraphModal?: () => void;
+}
+
+type WikiFile = { path: string; name: string; stem: string };
+
+function matchWikiFile(files: WikiFile[], name: string): WikiFile[] {
+  const wanted = pathKey(name);
+  return files.filter((file) => pathKey(file.name) === wanted || pathKey(file.stem) === wanted);
 }
 
 let workspaceProvider: WikiWorkspaceProvider | null = null;
@@ -211,7 +219,8 @@ export function extractSectionOrBlockInMemory(fullMarkdown: string, heading?: st
 export async function fetchTransclusionSectionContent(
   targetDoc: string,
   heading?: string,
-  currentDocFallback?: string
+  currentDocFallback?: string,
+  ownDocumentPath?: string | null,
 ): Promise<{ found: boolean; filePath: string | null; content: string }> {
   const targetName = (targetDoc || "").trim();
   const headingName = (heading || "").trim();
@@ -225,7 +234,7 @@ export async function fetchTransclusionSectionContent(
   }
 
   let targetPath: string | null = null;
-  const activePath = workspaceProvider.getActiveFilePath();
+  const activePath = ownDocumentPath === undefined ? workspaceProvider.getActiveFilePath() : ownDocumentPath;
 
   if (!targetName) {
     targetPath = activePath;
@@ -237,12 +246,8 @@ export async function fetchTransclusionSectionContent(
     }
   } else {
     const files = await workspaceProvider.getWorkspaceMarkdownFiles();
-    const matched = files.find(
-      (f) =>
-        f.stem.toLowerCase() === targetName.toLowerCase() ||
-        f.name.toLowerCase() === targetName.toLowerCase()
-    );
-    if (matched) targetPath = matched.path;
+    const matches = matchWikiFile(files, targetName);
+    if (matches.length === 1) targetPath = matches[0].path;
   }
 
   if (!targetPath) {
@@ -279,35 +284,39 @@ export async function updateTransclusionSectionContent(
   targetDoc: string,
   heading: string | undefined,
   newContent: string,
-  activeView?: EditorView
+  activeView?: EditorView,
+  ownDocumentPath?: string | null,
+  baseline?: { filePath: string | null; content: string },
 ): Promise<boolean> {
   const targetName = (targetDoc || "").trim();
   const headingName = (heading || "").trim();
-  const activePath = workspaceProvider?.getActiveFilePath() || null;
+  const activePath = ownDocumentPath === undefined
+    ? workspaceProvider?.getActiveFilePath() ?? null
+    : ownDocumentPath;
 
   let targetPath: string | null = null;
   if (!targetName) {
     targetPath = activePath;
   } else if (workspaceProvider) {
     const files = await workspaceProvider.getWorkspaceMarkdownFiles();
-    const matched = files.find(
-      (f) =>
-        f.stem.toLowerCase() === targetName.toLowerCase() ||
-        f.name.toLowerCase() === targetName.toLowerCase()
-    );
-    if (matched) targetPath = matched.path;
+    const matches = matchWikiFile(files, targetName);
+    if (matches.length === 1) targetPath = matches[0].path;
   }
 
-  // 若是当前正在编辑的同一篇文档（或未落盘内存文档），直接在 EditorView 中原位替换对应块/章节
+  if (!headingName || !baseline || (baseline.filePath === null
+    ? targetPath !== null
+    : targetPath === null || pathKey(baseline.filePath) !== pathKey(targetPath))) {
+    return false;
+  }
+
   const isSelfDoc =
-    !targetName ||
-    (targetPath &&
-      activePath &&
-      targetPath.replace(/\\/g, "/").toLowerCase() ===
-        activePath.replace(/\\/g, "/").toLowerCase());
+    !targetName || Boolean(targetPath && activePath && pathKey(targetPath) === pathKey(activePath));
 
   if (isSelfDoc && activeView && headingName) {
     const doc = activeView.state.doc;
+    if (extractSectionOrBlockInMemory(doc.toString(), headingName).trim() !== baseline.content.trim()) {
+      return false;
+    }
     if (headingName.startsWith("^")) {
       const blockId = headingName.slice(1);
       const re = new RegExp(`^(.*?)(\\s+\\^${blockId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*)$`, "i");
@@ -390,13 +399,14 @@ export async function updateTransclusionSectionContent(
     }
   }
 
-  if (!targetPath) return false;
+  if (isSelfDoc || !targetPath) return false;
 
   try {
     await invoke("update_heading_section", {
       path: targetPath,
       heading: headingName || null,
       newContent,
+      expectedSection: baseline.content,
     });
     clearTransclusionCache();
     if (typeof window !== "undefined") {
@@ -439,14 +449,11 @@ export async function handleWikiLinkTrigger(
   if (!workspaceProvider) return;
 
   const files = await workspaceProvider.getWorkspaceMarkdownFiles();
-  const matched = files.find(
-    (f) =>
-      f.stem.toLowerCase() === targetName.toLowerCase() ||
-      f.name.toLowerCase() === targetName.toLowerCase()
-  );
-
-  if (matched) {
-    workspaceProvider.onOpenWikiTarget(matched.path, headingName);
+  const matches = matchWikiFile(files, targetName);
+  if (matches.length === 1) {
+    workspaceProvider.onOpenWikiTarget(matches[0].path, headingName);
+  } else if (matches.length > 1) {
+    showToast("存在多个同名笔记，请先从文件树选择目标", "info");
   } else if (workspaceProvider.onCreateAndOpenWikiFile) {
     workspaceProvider.onCreateAndOpenWikiFile(targetName, headingName);
   }
@@ -747,6 +754,7 @@ export class BacklinksController {
   private lastLinkedItems: BacklinkHitItem[] = [];
   private lastUnlinkedItems: BacklinkHitItem[] = [];
   private lastTargetStem: string = "";
+  private refreshSequence = 0;
   private onNavigate: (filePath: string, line: number, targetName: string) => void;
 
   constructor(
@@ -991,6 +999,7 @@ export class BacklinksController {
   }
 
   public async refresh() {
+    const seq = ++this.refreshSequence;
     clearTransclusionCache();
     if (typeof window !== "undefined") {
       window.dispatchEvent(new CustomEvent("quilla-transclusion-updated"));
@@ -1033,6 +1042,7 @@ export class BacklinksController {
         return { linked: linkedOnly || [], unlinked: [] };
       });
 
+      if (seq !== this.refreshSequence) return;
       this.lastLinkedItems = overview.linked || [];
       this.lastUnlinkedItems = overview.unlinked || [];
       if (this.lastLinkedItems.length === 0 && this.lastUnlinkedItems.length > 0) {
@@ -1049,6 +1059,7 @@ export class BacklinksController {
       this.outlineSectionEl?.classList.remove("hidden");
       this.renderCurrentItems();
     } catch {
+      if (seq !== this.refreshSequence) return;
       this.panelEl.classList.add("hidden");
       this.outlineSectionEl?.classList.add("hidden");
     }
