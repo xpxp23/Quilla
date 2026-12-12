@@ -1,3 +1,5 @@
+import { showToast } from "../../components/save-dialog";
+import { copyPlainText } from "../clipboard";
 import { isLineInsideFoldedSection, setHeadingFoldEffect } from "./live-preview";
 import { isLikelyUrl, normalizeUrlForLink } from "./inline-boundary-guard";
 import { EditorState, RangeSetBuilder, StateField } from "@codemirror/state";
@@ -1574,7 +1576,9 @@ class InteractiveTableWidget extends WidgetType {
           }
           tsvLines.push(rowVals.join("\t"));
         }
-        navigator.clipboard.writeText(tsvLines.join("\n"));
+        void copyPlainText(tsvLines.join("\n")).then((ok) => {
+          if (!ok) showToast("复制单元格失败，请检查剪贴板权限", "info");
+        });
         return;
       }
 

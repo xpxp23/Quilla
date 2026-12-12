@@ -1,3 +1,4 @@
+import { copyPlainText } from "../clipboard";
 import {
   Decoration,
   DecorationSet,
@@ -1757,7 +1758,8 @@ class CodeBlockHeaderWidget extends WidgetType {
       e.stopPropagation();
       const { range } = resolveDynamicCodeRange();
       const textToCopy = range ? range.codeText : this.codeText;
-      navigator.clipboard.writeText(textToCopy).then(() => {
+      void copyPlainText(textToCopy).then((ok) => {
+        if (!ok) return showToast("复制代码失败，请检查剪贴板权限", "info");
         copyBtn.innerHTML = checkSvg;
         copyBtn.classList.add("copied");
         setTimeout(() => {

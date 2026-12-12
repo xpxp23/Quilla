@@ -1,3 +1,4 @@
+import { copyPlainText } from "../clipboard";
 import { EditorView } from "@codemirror/view";
 import { handleOpenLink } from "../index";
 import { smartToggleFormat, toggleHeadingLevel } from "./formatting-keymap";
@@ -611,7 +612,8 @@ export function initFloatingToolbars(
       handleOpenLink(url, onOpenFile);
       hideAllToolbars();
     } else if (action === "copy-link") {
-      navigator.clipboard.writeText(url).then(() => {
+      void copyPlainText(url).then((ok) => {
+        if (!ok) return showToast("复制链接失败，请检查剪贴板权限", "info");
         const span = btn.querySelector("span");
         if (span) span.textContent = "已复制";
         setTimeout(() => {

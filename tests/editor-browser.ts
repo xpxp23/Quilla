@@ -1,4 +1,5 @@
 // pnpm dev 后访问 /tests/editor-browser.html。使用真实 CodeMirror 视图，模拟 DOM 事件；不代替系统输入法实测。
+import { copyPlainText } from "../src/editor/clipboard";
 import { undo } from "@codemirror/commands";
 import {
   adaptEditorStateForView,
@@ -100,6 +101,28 @@ async function run() {
     "在标题前追加正文后，目录仍跳到正确位置");
   left.dispatch({ changes: { from: left.state.doc.line(7).to, insert: "更新" } });
   check(left.dom.querySelector(".cm-toc-item")?.textContent === "原标题更新", "目录随标题改名刷新");
+
+  // 模拟没有 navigator.clipboard 的旧宿主，确认旧 API 只复制纯文本且监听会被清理。
+  const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  const originalExec = document.execCommand;
+  try {
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
+    const data = new DataTransfer();
+    document.execCommand = () => {
+      document.dispatchEvent(new ClipboardEvent("copy", { clipboardData: data, bubbles: true, cancelable: true }));
+      return true;
+    };
+    check(await copyPlainText("麒麟测试") && data.getData("text/plain") === "麒麟测试", "旧剪贴板复制纯文本");
+    data.clearData();
+    document.execCommand("copy");
+    check(!data.getData("text/plain"), "普通复制未残留上次文本");
+    document.execCommand = () => false;
+    check(!(await copyPlainText("无法复制")), "剪贴板失败时不报告成功");
+  } finally {
+    document.execCommand = originalExec;
+    if (originalClipboard) Object.defineProperty(navigator, "clipboard", originalClipboard);
+    else Reflect.deleteProperty(navigator, "clipboard");
+  }
 
   const count = a.updates.length;
   left.destroy();
