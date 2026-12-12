@@ -63,6 +63,7 @@ import { undo, redo } from "@codemirror/commands";
 import { EditorView } from "@codemirror/view";
 import { pulseSearchMatch } from "./editor/extensions/search-highlighter";
 import { showSaveConfirmDialog, showToast } from "./components/save-dialog";
+import { conflictCopyName, showSaveConflictDialog } from "./components/save-conflict";
 import { isTableDelimiter } from "./editor/extensions/table-editor";
 import {
   saveRecoverySnapshot,
@@ -198,6 +199,7 @@ class App {
   private currentHeadings: OutlineHeading[] = [];
   private autoSaveTimer: any = null;
   private pendingTabSaves = new Set<string>();
+  private saveConflicts = new WeakMap<DocumentTab, string>();
   private searchSequence = 0;
   private workspaceSequence = 0;
   private workspaceSwitchPending = false;
@@ -227,7 +229,9 @@ class App {
       this.openTimeMachine();
     });
     document.getElementById("footer-save-status")?.addEventListener("click", () => {
-      this.openTimeMachine();
+      const tab = this.tabsManager?.getActiveTab();
+      if (tab && this.hasSaveConflict(tab)) void this.reviewSaveConflict(tab, true);
+      else this.openTimeMachine();
     });
 
     this.initSidebarResizer();
@@ -523,12 +527,17 @@ class App {
         }
         try {
           const diskContent = await invoke<string>("read_file_content", {
-            path: savedPath,
+            path: savedPath, readOnly: true,
           });
           if (this.tabsManager?.getAllTabs().some((tab) =>
             tab.filePath && pathKey(tab.filePath) === normSaved && this.pendingTabSaves.has(tab.id)
           )) return;
           this.tabsManager?.syncExternalFileSaved(savedPath, diskContent);
+          for (const tab of this.tabsManager?.getAllTabs() ?? []) {
+            if (!tab.filePath || pathKey(tab.filePath) !== normSaved) continue;
+            if (tab.savedContent === diskContent) this.saveConflicts.delete(tab);
+            else this.noteSaveConflict(tab, true);
+          }
           const activeTab = this.tabsManager?.getActiveTab();
           if (activeTab?.filePath && pathKey(activeTab.filePath) === normSaved) {
             this.savedContent = activeTab.savedContent;
@@ -560,14 +569,21 @@ class App {
           try {
             const capturedTab = this.tabsManager?.getActiveTab();
             const diskContent = await invoke<string>("read_file_content", {
-              path: this.currentFilePath,
+              path: this.currentFilePath, readOnly: true,
             });
             if (!this.currentFilePath || pathKey(this.currentFilePath) !== normActive ||
                 this.tabsManager?.getActiveTab() !== capturedTab ||
                 (capturedTab && this.pendingTabSaves.has(capturedTab.id))) return;
             const currentDoc = this.editorView?.state.doc.toString() || "";
-            if (!documentTextMatches(currentDoc, diskContent)) {
+            if (capturedTab && diskContent === capturedTab.savedContent) {
+              if (this.saveConflicts.delete(capturedTab)) this.updateSaveStatus(capturedTab);
+              return;
+            }
+            if (capturedTab && documentTextMatches(currentDoc, diskContent)) {
+              this.finishTabSave(capturedTab, this.currentFilePath, diskContent);
+            } else if (capturedTab) {
               if (documentTextMatches(currentDoc, this.savedContent) && this.editorView) {
+                this.saveConflicts.delete(capturedTab);
                 this.savedContent = diskContent;
                 const prevScroll = this.editorView.scrollDOM.scrollTop;
                 const prevHead = Math.min(
@@ -586,7 +602,7 @@ class App {
                 );
                 showToast("外部文件已更新，内容已自动同步", "info");
               } else {
-                showToast("当前文档在外部被修改。将保留编辑和磁盘文件，可另存为副本。", "info");
+                this.noteSaveConflict(capturedTab, true);
               }
             }
           } catch {
@@ -1078,6 +1094,8 @@ class App {
    * 当通过多标签栏切换当前激活标签时，完整同步 App 状态、标题栏、文件树高亮、大纲、字数与反向链接
    */
   private syncFromActiveTab(tab: DocumentTab) {
+    // Closing the last tab reuses its object for a new, untitled document.
+    if (!tab.filePath) this.saveConflicts.delete(tab);
     this.currentFilePath = tab.filePath;
     this.savedContent = tab.savedContent;
     this.isModified = tab.isModified;
@@ -1091,11 +1109,7 @@ class App {
     }
 
     updateWindowTitle(tab.title, tab.isModified);
-    const saveStatus = document.getElementById("footer-save-status");
-    if (saveStatus) {
-      saveStatus.textContent = tab.isModified ? "● 未保存" : "已保存";
-      saveStatus.classList.toggle("is-dirty", tab.isModified);
-    }
+    this.updateSaveStatus(tab);
 
     const treeContainer = document.getElementById("file-library-tree");
     syncActiveTreeItem(treeContainer, tab.filePath);
@@ -1375,12 +1389,61 @@ class App {
     return choice;
   }
 
+  private hasSaveConflict(tab: DocumentTab): boolean {
+    return !!tab.filePath && this.saveConflicts.get(tab) === tab.filePath;
+  }
+
+  private updateSaveStatus(tab: DocumentTab, savedLabel = "已保存") {
+    const status = document.getElementById("footer-save-status");
+    if (!status || this.tabsManager?.getActiveTab() !== tab) return;
+    const conflict = this.hasSaveConflict(tab);
+    status.textContent = conflict ? "保存冲突 · 对比" : tab.isModified ? "● 未保存" : savedLabel;
+    status.title = conflict ? "对比磁盘内容或另存副本" : "点击打开版本历史时间机器 (Ctrl+Alt+H)";
+    status.classList.toggle("is-dirty", conflict || tab.isModified);
+  }
+
+  private noteSaveConflict(tab: DocumentTab, notify: boolean) {
+    if (!tab.filePath) return;
+    const first = !this.hasSaveConflict(tab);
+    this.saveConflicts.set(tab, tab.filePath);
+    this.updateSaveStatus(tab);
+    if (notify && first) {
+      const hint = this.tabsManager?.getActiveTab() === tab
+        ? "点击底部的“对比”查看。" : "切回该标签后，点击底部的“对比”查看。";
+      showToast(`“${tab.title}”有保存冲突，未覆盖原文件。${hint}`, "info", 4500);
+    }
+  }
+
+  private async reviewSaveConflict(tab: DocumentTab, compareImmediately: boolean): Promise<boolean> {
+    const tabs = this.tabsManager;
+    const path = tab.filePath;
+    if (!tabs || !path || !this.hasSaveConflict(tab) || this.pendingTabSaves.has(tab.id) ||
+        document.querySelector(".ty-modal-overlay:not(.hidden), .ty-quick-open-overlay:not(.hidden)")) {
+      return false;
+    }
+    const stillOpen = () => tab.filePath === path && tabs.getAllTabs().includes(tab);
+    this.pendingTabSaves.add(tab.id);
+    try {
+      const choice = await showSaveConflictDialog({
+        path,
+        compareImmediately,
+        getEditorText: () => stillOpen() ? tabs.getTabDocument(tab).toString() : null,
+      });
+      if (choice !== "copy" || !stillOpen()) return false;
+    } finally {
+      this.pendingTabSaves.delete(tab.id);
+    }
+    return this.saveFileAs(tab);
+  }
+
   public async saveFile(silent: boolean = false, explicitTab?: DocumentTab): Promise<boolean> {
     const tabs = this.tabsManager;
     const tab = explicitTab ?? (silent ? tabs?.getActiveTab() : tabs?.getFocusedTab());
     if (!tab || !tabs || this.pendingTabSaves.has(tab.id)) return false;
     const path = tab.filePath;
     if (!path) return silent ? false : this.saveFileAs(tab);
+    // A timer/blur must neither interrupt typing nor retry a known conflict.
+    if (silent && this.hasSaveConflict(tab)) return false;
     tabs.flushTabEdits(tab);
     const expectedContent = tab.savedContent;
     const content = preserveDocumentEol(tabs.getTabDocument(tab).toString(), expectedContent);
@@ -1404,11 +1467,15 @@ class App {
       }
       return clean;
     } catch (err) {
-      if (!silent) {
-        showToast(String(err).includes("QUILLA_FILE_CHANGED")
-          ? "磁盘文件已改变，已停止覆盖。请另存为新文件，再核对两份内容。"
-          : `保存文件失败: ${err}`, "error");
+      if (tab.filePath !== path || !tabs.getAllTabs().includes(tab)) return false;
+      if (String(err).includes("QUILLA_FILE_CHANGED")) {
+        const interactive = !silent && tabs.getFocusedTab() === tab;
+        this.noteSaveConflict(tab, !interactive);
+        if (!interactive) return false;
+        this.pendingTabSaves.delete(tab.id);
+        return await this.reviewSaveConflict(tab, false);
       }
+      if (!silent) showToast(`保存文件失败: ${err}`, "error");
       if (isActive()) {
         const status = document.getElementById("footer-save-status");
         if (status) status.textContent = "保存失败";
@@ -1426,6 +1493,7 @@ class App {
     const tabs = this.tabsManager!;
     const title = path.split(/[\\/]/).pop() || "未命名.md";
     const currentContent = tabs.getTabDocument(tab).toString();
+    this.saveConflicts.delete(tab);
     tabs.updateTabSavedMetaById(tab.id, path, title, content, !documentTextMatches(currentContent, content));
     if (oldPath !== path) clearRecoverySnapshot(oldPath, tab.id);
     if (tab.isModified) {
@@ -1440,11 +1508,7 @@ class App {
       this.isModified = tab.isModified;
       localStorage.setItem("typora_last_file", path);
       updateWindowTitle(title, tab.isModified);
-      const status = document.getElementById("footer-save-status");
-      if (status) {
-        status.textContent = tab.isModified ? "● 未保存" : silent ? "已自动保存" : "已保存";
-        status.classList.toggle("is-dirty", tab.isModified);
-      }
+      this.updateSaveStatus(tab, silent ? "已自动保存" : "已保存");
     }
     return !tab.isModified;
   }
@@ -1454,15 +1518,20 @@ class App {
     const tab = explicitTab ?? tabs?.getFocusedTab();
     if (!tab || !tabs || this.pendingTabSaves.has(tab.id)) return false;
     const oldPath = tab.filePath;
+    const copyOnly = this.hasSaveConflict(tab);
     const stillOpen = () => tab.filePath === oldPath && tabs.getAllTabs().includes(tab);
     this.pendingTabSaves.add(tab.id);
     try {
       const selectedPath = await invoke<string | null>("select_save_file_path", {
-        defaultName: tab.title || "未命名.md",
+        defaultName: copyOnly ? conflictCopyName(tab.title) : tab.title || "未命名.md",
       });
       if (!selectedPath || !stillOpen()) return false;
       const targetPath = selectedPath;
       if (oldPath && pathKey(oldPath) === pathKey(targetPath)) {
+        if (copyOnly) {
+          showToast("副本不能使用原文件路径，请选择新文件名", "info");
+          return false;
+        }
         this.pendingTabSaves.delete(tab.id);
         return await this.saveFile(false, tab);
       }
@@ -1506,7 +1575,7 @@ class App {
       if (!stillOpen()) return false;
       this.lastSelfSaveInfo = { path: pathKey(targetPath), timestamp: Date.now() };
       const diskText = preserveDocumentEol(content, tab.savedContent);
-      await invoke("save_file_content", { path: targetPath, content: diskText });
+      await invoke("save_file_content", { path: targetPath, content: diskText, createNew: copyOnly });
       this.lastSelfSaveInfo = { path: pathKey(targetPath), timestamp: Date.now() };
       if (!stillOpen()) return false;
 
@@ -1531,7 +1600,9 @@ class App {
       showToast(clean ? `已保存至 ${tab.title}` : "已写入副本，之后的编辑仍未保存", clean ? "success" : "info");
       return clean;
     } catch (err) {
-      showToast(`另存为失败: ${err}`, "error");
+      showToast(String(err).includes("QUILLA_COPY_EXISTS")
+        ? "目标文件已存在，未覆盖任何内容。请换一个副本文件名。"
+        : `另存为失败: ${err}`, "error");
       return false;
     } finally {
       this.pendingTabSaves.delete(tab.id);
@@ -1867,13 +1938,8 @@ ${bodyHtml}
       : activeTab?.title || "未命名.md";
     updateWindowTitle(fileName, isDirty);
 
-    const saveStatus = document.getElementById("footer-save-status");
-    if (saveStatus) {
-      saveStatus.textContent = isDirty ? "● 未保存" : "已保存";
-      saveStatus.classList.toggle("is-dirty", isDirty);
-    }
-
     this.tabsManager?.notifyPrimaryDocChanged(content, isDirty);
+    if (activeTab) this.updateSaveStatus(activeTab);
     this.findReplaceCtrl?.notifyDocChanged();
 
     if (isDirty) {

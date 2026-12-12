@@ -66,6 +66,21 @@ impl SafeIO {
         };
 
         let path = target_buf.as_path();
+        let tmp = Self::stage_document(path, content)?;
+        if let Ok(original) = fs::metadata(path) {
+            fs::set_permissions(tmp.path(), original.permissions())?;
+        }
+        if force_fsync {
+            tmp.as_file().sync_all()?;
+        }
+
+        // A non-atomic fallback can truncate an existing file if a copy fails.
+        // Return the real error, leaving the previous file untouched instead.
+        tmp.persist(path).map_err(|err| err.error)?;
+        Ok(())
+    }
+
+    fn stage_document(path: &Path, content: &str) -> io::Result<tempfile::NamedTempFile> {
         let parent = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -78,16 +93,15 @@ impl SafeIO {
             .suffix(".tmp")
             .tempfile_in(parent)?;
         tmp.write_all(content.as_bytes())?;
-        if let Ok(original) = fs::metadata(path) {
-            fs::set_permissions(tmp.path(), original.permissions())?;
-        }
-        if force_fsync {
-            tmp.as_file().sync_all()?;
-        }
+        Ok(tmp)
+    }
 
-        // A non-atomic fallback can truncate an existing file if a copy fails.
-        // Return the real error, leaving the previous file untouched instead.
-        tmp.persist(path).map_err(|err| err.error)?;
+    /// Saving a conflict copy must never replace an existing directory entry,
+    /// including a symlink or a file created after the native picker closed.
+    pub fn atomic_create(path: &Path, content: &str) -> io::Result<()> {
+        let tmp = Self::stage_document(path, content)?;
+        tmp.as_file().sync_all()?;
+        tmp.persist_noclobber(path).map_err(|err| err.error)?;
         Ok(())
     }
 
@@ -405,6 +419,32 @@ impl SafeIO {
 #[cfg(test)]
 mod atomic_write_tests {
     use super::*;
+
+    #[test]
+    fn a_conflict_copy_never_replaces_an_existing_file_or_leaves_temp_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let copy = dir.path().join("草稿 - 副本.md");
+        SafeIO::atomic_create(&copy, "甲\r\n乙").unwrap();
+        let err = SafeIO::atomic_create(&copy, "other window").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(&copy).unwrap(), "甲\r\n乙");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_conflict_copy_does_not_follow_or_replace_a_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("original.md");
+        let link = dir.path().join("alias.md");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(SafeIO::atomic_create(&link, "draft").is_err());
+        assert!(!target.exists());
+        fs::write(&target, "external").unwrap();
+        assert!(SafeIO::atomic_create(&link, "draft").is_err());
+        assert_eq!(fs::read_link(link).unwrap(), target);
+        assert_eq!(fs::read_to_string(target).unwrap(), "external");
+    }
 
     #[test]
     fn replaces_a_document_with_a_long_valid_filename() {

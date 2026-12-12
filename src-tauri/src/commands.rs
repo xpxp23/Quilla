@@ -281,6 +281,7 @@ pub async fn save_file_content(
     path: String,
     content: String,
     expected_content: Option<String>,
+    create_new: Option<bool>,
     window: tauri::Window,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
@@ -300,8 +301,18 @@ pub async fn save_file_content(
                     return Err("QUILLA_FILE_CHANGED: 文件在编辑后被更改、删除或无法读取".into());
                 }
             }
-            SafeIO::atomic_write(&path_for_io, &content_for_io)
-                .map_err(|e| format!("写入失败: {}", e))?;
+            if create_new == Some(true) {
+                SafeIO::atomic_create(Path::new(&path_for_io), &content_for_io).map_err(|e| {
+                    if e.kind() == std::io::ErrorKind::AlreadyExists {
+                        "QUILLA_COPY_EXISTS: 该文件名已被使用".to_owned()
+                    } else {
+                        format!("创建副本失败: {}", e)
+                    }
+                })?;
+            } else {
+                SafeIO::atomic_write(&path_for_io, &content_for_io)
+                    .map_err(|e| format!("写入失败: {}", e))?;
+            }
         }
         idx_clone.update_single_file(Path::new(&path_for_io), Some(&content_for_io));
         let _ = SafeIO::save_file_history_snapshot(
@@ -364,12 +375,22 @@ pub fn save_base64_file(
 }
 
 #[tauri::command]
-pub fn read_file_content(
+pub async fn read_file_content(
     path: String,
+    read_only: Option<bool>,
     window: tauri::Window,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
-    let content = fs::read_to_string(&path).map_err(|e| format!("读取失败: {}", e))?;
+    let disk_path = path.clone();
+    let content = tauri::async_runtime::spawn_blocking(move || fs::read_to_string(disk_path))
+        .await
+        .map_err(|e| format!("后台读取任务异常: {}", e))?
+        .map_err(|e| format!("读取失败: {}", e))?;
+    // Comparing a disk snapshot (including from a watcher) is not a reload.
+    // Do not replace the editor's Rope with the other window's version.
+    if read_only == Some(true) {
+        return Ok(content);
+    }
     if let Ok(mut map) = state.document_buffers.lock() {
         let key = format!("{}::{}", window.label(), normalize_buffer_path_key(&path));
         let buf = map.entry(key).or_default();

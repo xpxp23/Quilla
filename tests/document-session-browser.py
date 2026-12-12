@@ -116,6 +116,10 @@ def test_app(page):
     assert page.evaluate("fixture.writes[1].expectedContent") == "First\r\nFirst alpha"
     page.evaluate("fixture.pending.shift()('QUILLA_FILE_CHANGED')")
     expect(page.get_by_text("磁盘文件已改变", exact=False)).to_be_visible()
+    expect(page.locator("#conflict-compare")).to_be_focused()
+    press(page, "Escape")
+    expect(page.locator("#ty-save-conflict-modal")).to_have_count(0)
+    expect(page.locator("#footer-save-status")).to_have_text("保存冲突 · 对比")
     expect(write).to_contain_text("First alpha later")
 
     page.locator(".doc-tab-title").get_by_text("Note.md", exact=True).click(button="right")
@@ -139,6 +143,7 @@ def test_app(page):
     page.evaluate("fixture.picker('/home/k/Copied.md')")
     page.wait_for_function("fixture.pending.length === 1")
     assert page.evaluate("fixture.writes[2].content") == "First\r\nFirst alpha later"
+    assert page.evaluate("fixture.writes[2].createNew") is True
     page.evaluate("fixture.pending.shift()()")
     expect(page.locator(".doc-tab-title").get_by_text("Copied.md", exact=True)).to_be_visible()
     expect(page.locator(".doc-tab-item.active .doc-tab-title")).to_have_text("note.md")
