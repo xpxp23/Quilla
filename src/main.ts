@@ -1,3 +1,4 @@
+import { wordCountField } from "./editor/change-tracking";
 import { documentTextMatches, preserveDocumentEol } from "./utils/document-text";
 import { pathKey, isPathWithin } from "./utils/path-key";
 import { invoke } from "@tauri-apps/api/core";
@@ -1100,10 +1101,9 @@ class App {
     syncActiveTreeItem(treeContainer, tab.filePath);
 
     if (this.editorView) {
-      const doc = this.editorView.state.doc;
-      const text = doc.toString();
-      this.updateStats(countMixedWords(text), text.length);
-      this.updateOutline(extractOutlineHeadings(doc, this.editorView.state));
+      const state = this.editorView.state;
+      this.updateStats(state.field(wordCountField), state.doc.length);
+      this.updateOutline(extractOutlineHeadings(state.doc, state));
       this.editorView.focus();
     }
 
