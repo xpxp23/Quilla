@@ -8,6 +8,8 @@ import {
   flushPendingEditorChanges,
   type EditorCallbacks,
 } from "../src/editor";
+import { parseDroppedFileUri } from "../src/editor/extensions/image-handler";
+import { setActiveDocumentPath, setViewDocumentPath } from "../src/editor/extensions/live-preview";
 import { imeState } from "../src/editor/extensions/ime-guard";
 
 const log = document.getElementById("log")!;
@@ -35,6 +37,23 @@ const composition = (node: HTMLElement, type: string, data = "") =>
   node.dispatchEvent(new CompositionEvent(type, { data, bubbles: true }));
 
 async function run() {
+  // 仅模拟 Tauri 的文件操作；不要在宿主里触发真实文件读写。
+  const drops: Array<(event: { payload: { type: string; paths: string[] } }) => void> = [];
+  const copyPaths: string[] = [];
+  const saves: Array<{ path: string; done: (path: string) => void }> = [];
+  (window as any).__TAURI__ = {
+    window: { appWindow: { onFileDropEvent: (fn: (typeof drops)[number]) => drops.push(fn) } },
+    invoke: async (cmd: string, args: any) => {
+      if (cmd === "save_image_asset") {
+        return new Promise<string>((done) => saves.push({ path: args.docPath, done }));
+      }
+      if (cmd === "copy_image_to_assets") {
+        copyPaths.push(args.docPath);
+        return "./assets/drop.png";
+      }
+      return null;
+    },
+  };
   const a = tracker();
   const b = tracker();
   const left = createEditor(document.getElementById("left")!, "甲乙丙\n丁戊", a.callbacks);
@@ -123,6 +142,42 @@ async function run() {
     if (originalClipboard) Object.defineProperty(navigator, "clipboard", originalClipboard);
     else Reflect.deleteProperty(navigator, "clipboard");
   }
+
+  check(parseDroppedFileUri("file:///home/user/%E9%BA%92%E9%BA%9F%201.md") === "/home/user/麒麟 1.md" &&
+    parseDroppedFileUri("file://localhost/C:/test%201.md") === "C:/test 1.md",
+    "Peony 中文路径和 Windows localhost 路径正确解码");
+  setActiveDocumentPath("/主屏/a.md", left);
+  setViewDocumentPath(right, "/副屏/b.md");
+  right.focus();
+  for (const drop of drops) drop({ payload: { type: "drop", paths: ["/图片/test.png"] } });
+  await wait(10);
+  check(drops.length === 1 && copyPaths.join("") === "/副屏/b.md" &&
+    right.state.doc.toString().includes("drop.png") && !left.state.doc.toString().includes("drop.png"),
+    "Tauri 窗口拖入一次只投递给当前分屏，使用本视图目录");
+  const pasteImage = async () => {
+    const before = saves.length;
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(["fixture"], "test.png", { type: "image/png" }));
+    right.contentDOM.dispatchEvent(new ClipboardEvent("paste", {
+      clipboardData: transfer, bubbles: true, cancelable: true,
+    }));
+    for (let n = 0; n < 100 && saves.length === before; n++) await wait(5);
+    return saves[before];
+  };
+  const pending = await pasteImage();
+  right.setState(createEditorStateForView(right, "另一篇"));
+  setViewDocumentPath(right, "/副屏/c.md");
+  pending.done("./assets/old.png");
+  await wait(10);
+  check(pending.path === "/副屏/b.md" && right.state.doc.toString() === "另一篇", "异步图片不写入后来打开的标签");
+  right.dispatch({ selection: { anchor: 1 } });
+  const delayed = await pasteImage();
+  right.dispatch({ changes: { from: 0, insert: "先" }, selection: { anchor: 4 } });
+  delayed.done("./assets/mapped.png");
+  await wait(10);
+  const mapped = right.state.doc.toString();
+  check(mapped.startsWith("先另![") && mapped.endsWith("一篇") && right.state.selection.main.head === mapped.length,
+    "同一文档继续输入后，异步图片插入点随原文移动且不抢光标");
 
   const count = a.updates.length;
   left.destroy();

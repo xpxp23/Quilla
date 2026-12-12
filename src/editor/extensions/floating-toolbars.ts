@@ -7,7 +7,7 @@ import {
   isLikelyUrl,
   normalizeUrlForLink,
 } from "./inline-boundary-guard";
-import { activeDocumentPath } from "./live-preview";
+import { getViewDocumentPath } from "./live-preview";
 import { uploadImageAssetToBed } from "./image-handler";
 import { showToast } from "../../components/save-dialog";
 import { openPreferencesModal } from "../../components/preferences";
@@ -503,7 +503,9 @@ export function initFloatingToolbars(
         showToast("当前图片已是远程图床 URL", "info");
         return;
       }
-      const localPath = resolveLocalImagePath(src, activeDocumentPath);
+      const uploadTarget = activeImgTarget;
+      const originalDoc = view.state.doc;
+      const localPath = resolveLocalImagePath(src, getViewDocumentPath(view));
       const filename = (src.split(/[\\/]/).pop() || "image.png").split("?")[0];
       const span = btn.querySelector("span");
       const prevLabel = span?.textContent || "上传图床";
@@ -514,6 +516,11 @@ export function initFloatingToolbars(
           base64Data: src.startsWith("data:") ? src : undefined,
           filename,
         });
+        if (activeImgTarget !== uploadTarget || view.state.doc !== originalDoc || !uploadTarget.elem.isConnected) {
+          if (span) span.textContent = prevLabel;
+          showToast("图片已上传，但文档已更改，未替换原链接", "info");
+          return;
+        }
         src = remoteUrl;
         activeImgTarget.src = remoteUrl;
         showToast(`图片已成功上传图床：${remoteUrl}`, "success");
@@ -609,7 +616,7 @@ export function initFloatingToolbars(
     const to = parseInt(elem.getAttribute("data-to") || String(activeLinkTarget.to), 10);
 
     if (action === "open-link") {
-      handleOpenLink(url, onOpenFile);
+      handleOpenLink(url, onOpenFile, view);
       hideAllToolbars();
     } else if (action === "copy-link") {
       void copyPlainText(url).then((ok) => {

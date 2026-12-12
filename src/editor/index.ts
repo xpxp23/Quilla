@@ -18,7 +18,7 @@ import { inlineBoundaryCursorGuardExtension } from "./extensions/inline-boundary
 import { imeGuardPlugin } from "./extensions/ime-guard";
 import { flushPendingTableEdit, tableKeymap, tableLiveViewField } from "./extensions/table-editor";
 import { formattingKeymap } from "./extensions/formatting-keymap";
-import { setupImageAndDropHandlers } from "./extensions/image-handler";
+import { attachmentTargetsPlugin, setupImageAndDropHandlers } from "./extensions/image-handler";
 import { mermaidLiveViewField } from "./extensions/mermaid-extension";
 import { mathBlockLiveViewField } from "./extensions/math-block-extension";
 import { searchHighlightField } from "./extensions/search-highlighter";
@@ -93,7 +93,12 @@ const cleanFocusTheme = EditorView.theme({
 });
 
 function resolveRelativeFilePath(baseDocPath: string | null, relHref: string): string {
-  const cleaned = decodeURIComponent(relHref.split("#")[0].split("?")[0]).trim();
+  let cleaned = relHref.split("#")[0].split("?")[0].trim();
+  try {
+    cleaned = decodeURIComponent(cleaned);
+  } catch {
+    // 路径中可能包含裸百分号（如 "完成 80%.md"）。
+  }
   if (!baseDocPath) return cleaned;
   if (/^[a-zA-Z]:[\\/]/.test(cleaned) || cleaned.startsWith("/")) {
     return cleaned;
@@ -353,6 +358,7 @@ export function createEditor(
     inlineBoundaryCursorGuardExtension,
     syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
     imeGuardPlugin,
+    attachmentTargetsPlugin,
     ...smartAutopairExtension(),
     emojiAutocompletion,
     slashCommandExtension(),
