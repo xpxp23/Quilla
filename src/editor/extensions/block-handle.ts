@@ -1,3 +1,4 @@
+import { copyPlainText } from "../clipboard";
 import { ChangeSpec, EditorState } from "@codemirror/state";
 import { EditorView, ViewPlugin } from "@codemirror/view";
 import {
@@ -832,7 +833,7 @@ export const blockHandlePlugin = ViewPlugin.fromClass(
       });
     }
 
-    private executeBlockMenuAction(span: { startLine: number; endLine: number }, act: string) {
+    private async executeBlockMenuAction(span: { startLine: number; endLine: number }, act: string) {
       const doc = this.view.state.doc;
       const from = doc.line(span.startLine).from;
       const to = doc.line(span.endLine).to;
@@ -861,8 +862,8 @@ export const blockHandlePlugin = ViewPlugin.fromClass(
       } else if (act === "duplicate") {
         duplicateCurrentSemanticBlock(this.view, span);
       } else if (act === "copy-md") {
-        navigator.clipboard.writeText(rawBlock);
-        showToast("已复制块 Markdown 源码", "success");
+        if (await copyPlainText(rawBlock)) showToast("已复制块 Markdown 源码", "success");
+        else showToast("未能写入系统剪贴板", "info");
       } else if (act === "copy-text") {
         const plain = rawBlock
           .split("\n")
@@ -875,10 +876,17 @@ export const blockHandlePlugin = ViewPlugin.fromClass(
             )
           )
           .join("\n");
-        navigator.clipboard.writeText(plain);
-        showToast("已复制块纯文本", "success");
+        if (await copyPlainText(plain)) showToast("已复制块纯文本", "success");
+        else showToast("未能写入系统剪贴板", "info");
       } else if (act === "cut-block") {
-        navigator.clipboard.writeText(rawBlock);
+        if (!(await copyPlainText(rawBlock))) {
+          showToast("写入剪贴板失败，原文已保留", "info");
+          return;
+        }
+        if (!this.view.dom.isConnected || this.view.state.doc !== doc) {
+          showToast("文档已切换或修改，仅复制，未删除原文", "info");
+          return;
+        }
         const delFrom = from > 0 && doc.sliceString(from - 1, from) === "\n" ? from - 1 : from;
         const delTo =
           delFrom === from && to < doc.length && doc.sliceString(to, to + 1) === "\n" ? to + 1 : to;

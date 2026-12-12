@@ -1532,7 +1532,7 @@ footer.ty-footer {
 /* ================= 快捷键速查指南与偏好设置高雅浮层 ================= */
 .ty-modal-overlay {
   position: fixed;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   background: rgba(0, 0, 0, 0.4);
   z-index: 10000;
   display: flex;
@@ -1565,18 +1565,41 @@ footer.ty-footer {
 }
 
 .pref-modal-body {
+  min-height: 0;
   flex: 1;
   overflow-y: auto;
   padding: 18px 22px;
   display: flex;
   flex-direction: column;
-  gap: 20px;
 }
 
 .pref-section {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
+  flex-shrink: 0;
+}
+
+.pref-section + .pref-section {
+  margin-top: 20px;
+}
+
+.pref-section > * + * {
+  margin-top: 10px;
+}
+
+.pref-row.hidden,
+#pref-cleanup-result:empty {
+  display: none;
+}
+
+#pref-cleanup-result {
+  padding: 10px;
+  line-height: 1.6;
+  background: var(--action-soft);
+  border-radius: 6px;
+  overflow-wrap: break-word;
+  word-wrap: break-word;
+  color: var(--text-color);
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .pref-section-title {
@@ -1593,14 +1616,14 @@ footer.ty-footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
   padding: 6px 4px;
 }
 
 .pref-label-group {
   display: flex;
+  min-width: 0;
   flex-direction: column;
-  gap: 2px;
+  overflow-wrap: break-word;
 }
 
 .pref-label {
@@ -1610,15 +1633,28 @@ footer.ty-footer {
 }
 
 .pref-desc {
-  font-size: 11.5px;
+  margin-top: 3px;
+  font-size: 12px;
+  line-height: 1.55;
   color: var(--control-text-color);
 }
 
 .pref-control {
   display: flex;
   align-items: center;
-  gap: 8px;
+  margin-left: 16px;
+  max-width: 58%;
   flex-shrink: 0;
+}
+
+.pref-control > * + * {
+  margin-left: 8px;
+}
+
+.pref-control select, .pref-control input {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .pref-val-badge {
@@ -1835,8 +1871,10 @@ footer.ty-footer {
 }
 
 .modal-confirm-btn {
+  flex-shrink: 0;
+  margin-left: 10px;
   background-color: var(--primary-color);
-  color: #fff;
+  color: var(--text-on-action);
   border: none;
   border-radius: 6px;
   padding: 6px 14px;
@@ -1866,6 +1904,12 @@ footer.ty-footer {
 
 .save-confirm-dialog .save-dialog-body {
   padding: 8px 20px 22px;
+  overflow-y: auto;
+  overflow-wrap: break-word;
+  word-wrap: break-word;
+  white-space: pre-wrap;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .save-confirm-dialog .save-dialog-primary-text {
@@ -1883,17 +1927,21 @@ footer.ty-footer {
 
 .save-confirm-dialog .save-dialog-footer {
   display: flex;
+  justify-content: flex-end;
   align-items: center;
-  justify-content: space-between;
+  flex-shrink: 0;
   padding: 14px 20px;
   background-color: rgba(127, 127, 127, 0.03);
   border-top: 1px solid var(--border-color);
 }
 
-.save-dialog-footer .save-footer-left {
-  display: flex;
-  align-items: center;
-  gap: 10px;
+/* 旧 WebKit 能解析 grid gap，但不会为 flex 布局添加间距。 */
+.save-dialog-footer > button + button {
+  margin-left: 10px;
+}
+
+#save-dlg-btn-cancel {
+  margin-left: auto;
 }
 
 .save-dialog-btn {
@@ -2015,10 +2063,9 @@ body.focus-mode-active .cm-editor .cm-line.cm-focus-active-block,
 /* ================= 快速文件漫游 (Quick Open, Ctrl+P) ================= */
 .ty-quick-open-overlay {
   position: fixed;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   z-index: 10000;
   background-color: rgba(0, 0, 0, 0.36);
-  backdrop-filter: blur(4px);
   display: flex;
   justify-content: center;
   align-items: flex-start;
@@ -2031,6 +2078,7 @@ body.focus-mode-active .cm-editor .cm-line.cm-focus-active-block,
 
 .ty-quick-open-box {
   width: 580px;
+  max-height: calc(100vh - 76px);
   max-width: 90vw;
   background-color: var(--surface-overlay);
   border: 1px solid var(--border-color);
@@ -2047,7 +2095,7 @@ body.focus-mode-active .cm-editor .cm-line.cm-focus-active-block,
   align-items: center;
   padding: 11px 14px;
   border-bottom: 1px solid var(--border-color);
-  gap: 10px;
+  flex-shrink: 0;
 }
 
 .quick-open-icon {
@@ -2058,6 +2106,8 @@ body.focus-mode-active .cm-editor .cm-line.cm-focus-active-block,
 
 #quick-open-input {
   flex: 1;
+  margin: 0 10px;
+  min-width: 0;
   background: transparent;
   border: none;
   outline: none;
@@ -2077,6 +2127,8 @@ body.focus-mode-active .cm-editor .cm-line.cm-focus-active-block,
 
 .quick-open-results {
   max-height: 340px;
+  min-height: 0;
+  overscroll-behavior: contain;
   overflow-y: auto;
   padding: 6px;
 }
@@ -2104,13 +2156,13 @@ body.focus-mode-active .cm-editor .cm-line.cm-focus-active-block,
 .quick-open-item .item-left {
   display: flex;
   align-items: center;
-  gap: 10px;
   overflow: hidden;
   flex: 1;
 }
 
 .quick-open-item .file-icon {
   display: inline-flex;
+  margin-right: 10px;
   align-items: center;
   flex-shrink: 0;
   color: var(--control-text-color);
@@ -2129,6 +2181,8 @@ body.focus-mode-active .cm-editor .cm-line.cm-focus-active-block,
 }
 
 .quick-open-item .file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 13px;
   font-weight: 500;
   color: inherit;
@@ -2139,16 +2193,17 @@ body.focus-mode-active .cm-editor .cm-line.cm-focus-active-block,
 }
 
 .quick-open-item .file-path {
-  font-size: 11px;
+  font-size: 11.5px;
   color: var(--control-text-color);
-  opacity: 0.78;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .quick-open-badge {
-  font-size: 10px;
+  flex-shrink: 0;
+  margin-left: 12px;
+  font-size: 11px;
   padding: 2px 6px;
   border-radius: 10px;
   font-weight: 500;
@@ -2171,9 +2226,13 @@ body.focus-mode-active .cm-editor .cm-line.cm-focus-active-block,
   font-size: 13px;
 }
 
+.quick-open-footer span + span {
+  margin-left: 16px;
+}
+
 .quick-open-footer {
   display: flex;
-  gap: 16px;
+  flex-shrink: 0;
   padding: 6px 14px;
   font-size: 11px;
   color: var(--control-text-color);
@@ -2182,34 +2241,34 @@ body.focus-mode-active .cm-editor .cm-line.cm-focus-active-block,
 }
 
 /* ================= 二级子菜单 ================= */
-.ty-dropdown-menu {
-  overflow: visible !important;
-}
-
-.menu-item.has-submenu {
-  position: relative;
-}
-
-.ty-submenu {
-  display: none;
-  position: absolute;
-  left: 100%;
-  top: -4px;
-  min-width: 205px;
-  max-height: calc(100vh - 80px);
+/* 低分辨率/高缩放下，最近文件内联展开，菜单内滚动，不越过窗体。 */
+#app-hamburger-menu, #app-context-menu {
+  width: 300px;
+  min-width: 0;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 52px);
+  overflow-x: hidden;
   overflow-y: auto;
-  background-color: var(--surface-overlay);
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.18);
-  padding: 5px;
-  z-index: 10001;
+  overscroll-behavior: contain;
 }
-
-.menu-item.has-submenu:hover > .ty-submenu,
-.menu-item.has-submenu.open > .ty-submenu {
-  display: block;
+#app-context-menu { max-height: calc(100vh - 16px); }
+#app-hamburger-menu .menu-item-left,
+#app-context-menu .menu-item-left { gap: 0; min-width: 0; }
+#app-hamburger-menu .m-icon,
+#app-context-menu .m-icon { margin-right: 8px; }
+#app-hamburger-menu .menu-item:focus {
+  outline: 1px solid var(--primary-color);
+  outline-offset: -1px;
+  background: var(--item-hover-bg-color);
 }
+#submenu-recent-container {
+  display: none;
+  margin: 2px 0 4px 18px;
+  border-left: 1px solid var(--border-color);
+  padding-left: 4px;
+}
+#menu-recent-files.open + #submenu-recent-container { display: block; }
+#menu-recent-files.open .submenu-arrow { transform: rotate(90deg); padding: 0; }
 
 /* ================= Pointer Events 统一拖拽残影预览与带圆点锚点指示线 ================= */
 .ty-pointer-drag-ghost,
@@ -2644,10 +2703,20 @@ body.focus-mode-active .cm-editor .cm-line.cm-focus-active-block,
   height: 600px;
 }
 
+.graph-modal-card .ty-modal-header { flex-wrap: wrap; }
 .graph-toolbar-controls {
   display: flex;
   align-items: center;
-  gap: 8px;
+  max-width: 100%;
+}
+.graph-toolbar-controls > * + * { margin-left: 8px; }
+.graph-toolbar-controls .graph-filter-input { min-width: 60px; }
+.graph-scope-btn { white-space: nowrap; }
+@media (max-width: 720px) {
+  .graph-toolbar-controls { width: 100%; margin-top: 6px; }
+  .graph-toolbar-controls .graph-filter-input { flex: 1; }
+  .graph-modal-card .footer-tip { display: none; }
+  .graph-modal-card .ty-modal-footer { justify-content: flex-end; }
 }
 
 .graph-scope-Segment {
@@ -2768,9 +2837,11 @@ body.focus-mode-active .cm-editor .cm-line.cm-focus-active-block,
   position: absolute;
   left: 14px;
   bottom: 10px;
+  max-width: calc(100% - 28px);
+  box-sizing: border-box;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 14px;
   padding: 5px 12px;
   border-radius: 20px;
   background-color: var(--bg-color);
@@ -2781,6 +2852,7 @@ body.focus-mode-active .cm-editor .cm-line.cm-focus-active-block,
 }
 
 .graph-legend-item {
+  margin-right: 12px;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -3593,7 +3665,9 @@ body.theme-night .ty-recovery-banner {
 
 /* 偏好设置：文件关联状态胶囊、扩展名勾选与图床配置表单 */
 .pref-status-pill {
-  display: inline-flex;
+  display: inline-block;
+  max-width: 100%;
+  box-sizing: border-box;
   align-items: center;
   padding: 1px 7px;
   border-radius: 999px;
@@ -3673,6 +3747,7 @@ body.theme-night .ty-recovery-banner {
 }
 
 .pref-bed-field {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -4557,7 +4632,7 @@ body.theme-night .ty-recovery-banner {
 /* ================= v0.13.0 银河麒麟 UKUI / Linux 无边框窗口八向边缘缩放热区 ================= */
 #quilla-window-resize-layer {
   position: fixed;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   pointer-events: none;
   z-index: 9500;
 }
@@ -4614,5 +4689,37 @@ body.window-is-maximized #quilla-window-resize-layer {
   }
   .ty-footer .footer-btn {
     padding: 2px 6px;
+  }
+}
+
+/* 键盘焦点在不支持 :focus-visible 的 WebKitGTK 中也不能消失。 */
+.ty-modal-card button:focus,
+.ty-modal-card select:focus,
+#top-titlebar button:focus,
+#typora-sidebar button:focus,
+.ty-footer button:focus,
+.doc-tabs-actions button:focus,
+.find-btn:focus {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+@supports selector(:focus-visible) {
+  .ty-modal-card button:focus:not(:focus-visible),
+  .ty-modal-card select:focus:not(:focus-visible),
+  #top-titlebar button:focus:not(:focus-visible),
+  #typora-sidebar button:focus:not(:focus-visible),
+  .ty-footer button:focus:not(:focus-visible),
+  .doc-tabs-actions button:focus:not(:focus-visible),
+  .find-btn:focus:not(:focus-visible) {
+    outline: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ty-modal-card, .ty-quick-open-box, .ty-find-replace-bar, .ty-dropdown-menu,
+  #typora-sidebar, .doc-tab-item, .quick-open-item {
+    animation: none !important;
+    transition: none !important;
   }
 }

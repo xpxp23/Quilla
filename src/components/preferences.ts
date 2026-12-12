@@ -1,6 +1,7 @@
 import { getFontSizeScale } from "./theme-studio";
 import { invoke } from "@tauri-apps/api/core";
-import { showToast } from "./save-dialog";
+import { showAssetCleanupConfirmDialog, showToast } from "./save-dialog";
+import { activateDialog } from "./dialog-focus";
 import { openThemeStudioModal } from "./theme-studio";
 import { themeLoader } from "../themes/theme-loader";
 
@@ -128,12 +129,47 @@ export function applyPreferencesToDOM(prefs: AppPreferences = currentPrefs) {
   document.body?.classList.toggle("auto-hide-single-tab", prefs.autoHideSingleTab);
 }
 
+interface AssetCleanupContext {
+  workspaceRoot: string | null;
+  filePath: string | null;
+  hasDirtyTabs: boolean;
+}
+
+let getAssetCleanupContext: (() => AssetCleanupContext) | null = null;
+export function setAssetCleanupContext(getContext: () => AssetCleanupContext) {
+  getAssetCleanupContext = getContext;
+}
+
+function cleanupDirectory(ctx: AssetCleanupContext): string | null {
+  if (ctx.workspaceRoot) return ctx.workspaceRoot;
+  const path = ctx.filePath;
+  if (!path) return null;
+  const separator = /windows/i.test(navigator.userAgent) ? Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/")) : path.lastIndexOf("/");
+  return separator < 0 ? null : path.slice(0, separator + 1);
+}
+
 let prefModalEl: HTMLElement | null = null;
+let releaseFocus: (() => void) | null = null;
+
+function closePreferences() {
+  releaseFocus?.();
+  releaseFocus = null;
+}
+
+function showPreferences(modal: HTMLElement) {
+  if (!releaseFocus) {
+    releaseFocus = activateDialog(modal, modal.querySelector<HTMLElement>("#pref-close-btn")!, closePreferences);
+  }
+}
+
+let statusRequest = 0;
 
 async function refreshFileAssociationStatus(modal: HTMLElement) {
   const badgeEl = modal.querySelector("#pref-assoc-status-badge") as HTMLElement | null;
   const contextCheck = modal.querySelector("#pref-context-menu-check") as HTMLInputElement | null;
   if (!badgeEl) return;
+  const request = ++statusRequest;
+  badgeEl.textContent = "检测中…";
 
   try {
     const status = await invoke<{
@@ -141,11 +177,13 @@ async function refreshFileAssociationStatus(modal: HTMLElement) {
       isRegisteredProgid?: boolean;
       isDefaultMd?: boolean;
       hasContextMenu: boolean;
-      userChoiceProgId: string;
+      currentProgid?: string;
+      userChoiceProgId?: string;
       platform: string;
     }>("get_file_association_status");
 
-    if (contextCheck && typeof status.hasContextMenu === "boolean") {
+    if (request !== statusRequest) return;
+    if (contextCheck && !contextCheck.disabled && typeof status.hasContextMenu === "boolean") {
       contextCheck.checked = status.hasContextMenu;
     }
 
@@ -160,7 +198,7 @@ async function refreshFileAssociationStatus(modal: HTMLElement) {
         ctxDescEl.textContent = "在银河麒麟 Peony / Nautilus 文件管理器右键菜单中注册「用 Quilla (羽墨) 打开」与工作区文件夹打开入口";
       }
       if (assocDescEl) {
-        assocDescEl.textContent = "自动生成 ~/.local/share/applications/quilla.desktop 与 XDG MIME 关联；双击任意 .md 自动由当前单实例秒开";
+        assocDescEl.textContent = "将 Quilla 注册为 Markdown 文件的打开方式，并请求设为系统默认程序。";
       }
     }
 
@@ -168,25 +206,22 @@ async function refreshFileAssociationStatus(modal: HTMLElement) {
       status.isDefaultMd || status.isRegisteredProgid || status.isRegistered
     );
 
-    if (registered) {
-      if (
-        status.userChoiceProgId &&
-        !status.userChoiceProgId.toLowerCase().includes("quilla") &&
-        status.platform === "windows"
-      ) {
-        badgeEl.className = "pref-status-pill warn";
-        badgeEl.textContent = `已注册 ProgID · 需在系统弹窗勾选“始终使用” (当前: ${status.userChoiceProgId})`;
-      } else {
-        badgeEl.className = "pref-status-pill ok";
-        badgeEl.textContent = "已关联为系统默认 Markdown 程序";
-      }
+    const current = status.currentProgid || status.userChoiceProgId;
+    if (status.isDefaultMd) {
+      badgeEl.className = "pref-status-pill ok";
+      badgeEl.textContent = "已设为默认 Markdown 程序";
+    } else if (registered) {
+      badgeEl.className = "pref-status-pill warn";
+      const other = current && !/quilla/i.test(current) ? `（当前：${current}）` : "";
+      badgeEl.textContent = `已注册，尚未设为默认程序${other}`;
     } else {
       badgeEl.className = "pref-status-pill idle";
-      badgeEl.textContent = "尚未关联为系统默认程序";
+      badgeEl.textContent = "尚未设为默认程序";
     }
   } catch {
+    if (request !== statusRequest) return;
     badgeEl.className = "pref-status-pill idle";
-    badgeEl.textContent = "桌面环境就绪";
+    badgeEl.textContent = "无法读取系统文件关联";
   }
 }
 
@@ -194,7 +229,7 @@ export function openPreferencesModal() {
   if (prefModalEl) {
     syncFormWithPreferences(prefModalEl, currentPrefs);
     refreshFileAssociationStatus(prefModalEl);
-    prefModalEl.classList.remove("hidden");
+    showPreferences(prefModalEl);
     return;
   }
 
@@ -202,14 +237,14 @@ export function openPreferencesModal() {
   prefModalEl.id = "quilla-preferences-modal";
   prefModalEl.className = "ty-modal-overlay";
   prefModalEl.innerHTML = `
-    <div class="ty-modal-card pref-modal-card" role="dialog" aria-modal="true">
+    <div class="ty-modal-card pref-modal-card" role="dialog" aria-modal="true" aria-label="偏好设置">
       <div class="ty-modal-header">
         <div class="modal-title">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
           <span>偏好设置</span>
           <span class="modal-badge">Ctrl + ,</span>
         </div>
-        <button type="button" class="modal-close-btn" id="pref-close-btn" title="关闭 (Esc)">✕</button>
+        <button type="button" class="modal-close-btn" id="pref-close-btn" aria-label="关闭偏好设置" title="关闭 (Esc)">✕</button>
       </div>
 
       <div class="pref-modal-body">
@@ -235,7 +270,7 @@ export function openPreferencesModal() {
                 <option value="manual">手动选择</option>
                 <option value="system">跟随系统</option>
               </select>
-              <select id="pref-theme-pair" class="pref-select">
+              <select aria-label="跟随系统的主题组合" id="pref-theme-pair" class="pref-select">
                 <option value="ink-paper">墨与纸</option>
                 <option value="sea-celadon">海与瓷</option>
               </select>
@@ -245,7 +280,7 @@ export function openPreferencesModal() {
           <div class="pref-row">
             <div class="pref-label-group">
               <span class="pref-label">正文字号大小</span>
-              <span class="pref-desc">调整编辑区基础字号 (13px ~ 22px)</span>
+              <span class="pref-desc">调整编辑区的基础字号（13 至 22 像素）</span>
             </div>
             <div class="pref-control">
               <input type="range" id="pref-font-size" min="13" max="22" step="1" />
@@ -256,7 +291,7 @@ export function openPreferencesModal() {
           <div class="pref-row">
             <div class="pref-label-group">
               <span class="pref-label">段落行高比例</span>
-              <span class="pref-desc">控制正文垂直呼吸感 (1.5 ~ 2.1)</span>
+              <span class="pref-desc">设置行间距（1.5 至 2.1 倍）</span>
             </div>
             <div class="pref-control">
               <input type="range" id="pref-line-height" min="1.5" max="2.1" step="0.05" />
@@ -282,7 +317,7 @@ export function openPreferencesModal() {
           <div class="pref-row">
             <div class="pref-label-group">
               <span class="pref-label">单标签时自动收起顶部标签栏</span>
-              <span class="pref-desc">仅打开 1 篇文档且未开启分屏时自动隐藏标签栏，呈现极致留白</span>
+              <span class="pref-desc">未开启分屏且只打开一篇文档时隐藏标签栏</span>
             </div>
             <div class="pref-control">
               <input type="checkbox" id="pref-autohide-tab" class="pref-checkbox" />
@@ -324,14 +359,14 @@ export function openPreferencesModal() {
         </div>
 
         <div class="pref-section">
-          <div class="pref-section-title">系统文件接管与自动保存 (单实例秒开架构)</div>
+          <div class="pref-section-title">文件关联与自动保存</div>
           <div class="pref-row">
             <div class="pref-label-group">
               <span class="pref-label">
                 默认打开 Markdown 文件
                 <span class="pref-status-pill idle" id="pref-assoc-status-badge">检测中...</span>
               </span>
-              <span class="pref-desc" id="pref-assoc-desc">写入系统 ProgID / OpenWithProgids 注册表并唤起 OpenWith.exe 原生打开方式弹窗；双击任意 .md 自动由当前运行实例单窗口秒开</span>
+              <span class="pref-desc" id="pref-assoc-desc">选择要关联的扩展名，并在系统提示中确认默认打开方式。</span>
               <div class="pref-ext-checks" id="pref-ext-checks">
                 <label class="pref-ext-chip"><input type="checkbox" value=".md" checked /> .md</label>
                 <label class="pref-ext-chip"><input type="checkbox" value=".markdown" checked /> .markdown</label>
@@ -357,7 +392,7 @@ export function openPreferencesModal() {
           <div class="pref-row">
             <div class="pref-label-group">
               <span class="pref-label">自动保存策略</span>
-              <span class="pref-desc">对已命名本地文档自动执行原子写入落盘（配合时间机器历史快照与符号链接保护）</span>
+              <span class="pref-desc">自动保存仅适用于已选择保存路径的文档。</span>
             </div>
             <div class="pref-control">
               <select id="pref-autosave-mode" class="pref-select">
@@ -374,7 +409,7 @@ export function openPreferencesModal() {
           <div class="pref-row">
             <div class="pref-label-group">
               <span class="pref-label">粘贴/拖入图片本地存储目录</span>
-              <span class="pref-desc">完全兼容 Typora 习惯，重命名或删除文档时自动同步迁移或清理专属资源目录</span>
+              <span class="pref-desc">选择粘贴或拖入图片后的存储位置。删除文档时不会自动删除图片。</span>
             </div>
             <div class="pref-control">
               <select id="pref-img-folder" class="pref-select">
@@ -413,7 +448,7 @@ export function openPreferencesModal() {
 
           <div class="pref-bed-config-box hidden" id="pref-bed-picgo-box">
             <div class="pref-bed-field">
-              <label>PicGo Server 接口地址</label>
+              <label for="pref-bed-picgo-url">PicGo Server 接口地址</label>
               <input type="text" id="pref-bed-picgo-url" class="pref-text-input" placeholder="http://127.0.0.1:36677/upload" />
             </div>
           </div>
@@ -421,19 +456,19 @@ export function openPreferencesModal() {
           <div class="pref-bed-config-box hidden" id="pref-bed-github-box">
             <div class="pref-bed-grid">
               <div class="pref-bed-field">
-                <label>GitHub 仓库 (owner/repo)</label>
+                <label for="pref-bed-gh-repo">GitHub 仓库 (owner/repo)</label>
                 <input type="text" id="pref-bed-gh-repo" class="pref-text-input" placeholder="username/blog-images" />
               </div>
               <div class="pref-bed-field">
-                <label>分支名 (Branch)</label>
+                <label for="pref-bed-gh-branch">分支名 (Branch)</label>
                 <input type="text" id="pref-bed-gh-branch" class="pref-text-input" placeholder="main" />
               </div>
               <div class="pref-bed-field">
-                <label>Personal Access Token</label>
+                <label for="pref-bed-gh-token">Personal Access Token</label>
                 <input type="password" id="pref-bed-gh-token" class="pref-text-input" placeholder="ghp_xxxxxxxxxxxx" />
               </div>
               <div class="pref-bed-field">
-                <label>自定义 CDN 域名 (可选，默认 jsDelivr)</label>
+                <label for="pref-bed-gh-domain">自定义 CDN 域名 (可选，默认 jsDelivr)</label>
                 <input type="text" id="pref-bed-gh-domain" class="pref-text-input" placeholder="https://cdn.jsdelivr.net/gh/user/repo@main" />
               </div>
             </div>
@@ -442,11 +477,11 @@ export function openPreferencesModal() {
           <div class="pref-bed-config-box hidden" id="pref-bed-custom-box">
             <div class="pref-bed-grid">
               <div class="pref-bed-field">
-                <label>Webhook / S3 签名上传接口 URL (POST JSON)</label>
+                <label for="pref-bed-custom-url">Webhook / S3 签名上传接口 URL (POST JSON)</label>
                 <input type="text" id="pref-bed-custom-url" class="pref-text-input" placeholder="https://img.example.com/api/upload" />
               </div>
               <div class="pref-bed-field">
-                <label>Authorization 请求头 (可选)</label>
+                <label for="pref-bed-custom-auth">Authorization 请求头 (可选)</label>
                 <input type="password" id="pref-bed-custom-auth" class="pref-text-input" placeholder="Bearer xxxxx" />
               </div>
             </div>
@@ -474,13 +509,14 @@ export function openPreferencesModal() {
 
           <div class="pref-row">
             <div class="pref-label-group">
-              <span class="pref-label">清理未引用的孤儿图片资源</span>
-              <span class="pref-desc">扫描当前工作区或文档目录下的 assets / *.assets 文件夹，清理未被任何笔记引用的冗余图片</span>
+              <span class="pref-label">整理未引用图片</span>
+              <span class="pref-desc">扫描当前工作区或文档目录，将疑似未引用的图片移至隔离目录，保留原有相对路径。</span>
             </div>
             <div class="pref-control">
-              <button type="button" class="pref-action-btn secondary" id="pref-cleanup-assets-btn">清理孤儿图片</button>
+              <button type="button" class="pref-action-btn secondary" id="pref-cleanup-assets-btn">整理图片…</button>
             </div>
           </div>
+          <div id="pref-cleanup-result" class="pref-desc" role="status"></div>
         </div>
       </div>
 
@@ -491,11 +527,18 @@ export function openPreferencesModal() {
     </div>
   `;
 
-  document.body.appendChild(prefModalEl);
+  prefModalEl.querySelectorAll<HTMLElement>(".pref-row").forEach((row) => {
+    const label = row.querySelector<HTMLElement>(".pref-label");
+    const control = row.querySelector<HTMLElement>(".pref-control input, .pref-control select");
+    if (!label || !control || !control.id) return;
+    if (!label.id) label.id = control.id + "-label";
+    control.setAttribute("aria-labelledby", label.id);
+  });
+  showPreferences(prefModalEl);
   syncFormWithPreferences(prefModalEl, currentPrefs);
   refreshFileAssociationStatus(prefModalEl);
 
-  const close = () => prefModalEl?.classList.add("hidden");
+  const close = closePreferences;
   prefModalEl.querySelector("#pref-close-btn")?.addEventListener("click", close);
   prefModalEl.querySelector("#pref-done-btn")?.addEventListener("click", close);
   prefModalEl.addEventListener("click", (e) => {
@@ -630,15 +673,19 @@ export function openPreferencesModal() {
       const checkedExts = Array.from(
         prefModalEl!.querySelectorAll<HTMLInputElement>("#pref-ext-checks input[type='checkbox']:checked")
       ).map((el) => el.value);
-      updatePreferences({
-        fileAssociationExtensions: checkedExts.length > 0 ? checkedExts : [".md"],
-      });
+      if (checkedExts.length === 0) {
+        cb.checked = true;
+        showToast("请至少选择一种文件类型");
+        return;
+      }
+      updatePreferences({ fileAssociationExtensions: checkedExts });
     });
   });
 
   const contextMenuCheck = prefModalEl.querySelector("#pref-context-menu-check") as HTMLInputElement | null;
   contextMenuCheck?.addEventListener("change", async () => {
     const enabled = contextMenuCheck.checked;
+    contextMenuCheck.disabled = true;
     updatePreferences({ registerContextMenu: enabled });
     try {
       const msg = await invoke<string>("toggle_explorer_context_menu", {
@@ -651,6 +698,8 @@ export function openPreferencesModal() {
       contextMenuCheck.checked = !enabled;
       updatePreferences({ registerContextMenu: !enabled });
       showToast(`更新右键菜单失败: ${err}`, "error");
+    } finally {
+      contextMenuCheck.disabled = false;
     }
   });
 
@@ -661,6 +710,9 @@ export function openPreferencesModal() {
     try {
       setDefaultMdBtn.disabled = true;
       setDefaultMdBtn.textContent = "正在注册关联...";
+      if (contextMenuCheck && currentPrefs.registerContextMenu !== contextMenuCheck.checked) {
+        updatePreferences({ registerContextMenu: contextMenuCheck.checked });
+      }
       const msg = await invoke<string>("register_default_markdown_app", {
         openSystemSettings: true,
         extensions: currentPrefs.fileAssociationExtensions,
@@ -668,7 +720,7 @@ export function openPreferencesModal() {
         registerContextMenu: currentPrefs.registerContextMenu,
       });
       showToast(msg || "已注册 .md 文件关联", "success");
-      setDefaultMdBtn.textContent = "重新唤起系统打开方式";
+      setDefaultMdBtn.textContent = "重新设置打开方式";
       if (prefModalEl) refreshFileAssociationStatus(prefModalEl);
     } catch (err) {
       showToast(`设置默认程序失败: ${err}`, "error");
@@ -681,30 +733,42 @@ export function openPreferencesModal() {
   const cleanupAssetsBtn = prefModalEl.querySelector(
     "#pref-cleanup-assets-btn"
   ) as HTMLButtonElement | null;
+  const result = prefModalEl.querySelector<HTMLElement>("#pref-cleanup-result")!;
   cleanupAssetsBtn?.addEventListener("click", async () => {
+    const before = getAssetCleanupContext?.();
+    const directory = before && cleanupDirectory(before);
+    if (!before || !directory) {
+      showToast("请先打开工作区或保存当前文档");
+      return;
+    }
+    if (before.hasDirtyTabs) {
+      showToast("请先保存所有已修改的文档，再整理图片");
+      return;
+    }
+    if (!await showAssetCleanupConfirmDialog(directory)) return;
+    // 不使用跨窗口共享的 typora_last_file；确认期间切换文档也不能误操作其他目录。
+    const current = getAssetCleanupContext?.();
+    if (!current || current.hasDirtyTabs || current.workspaceRoot !== before.workspaceRoot || current.filePath !== before.filePath) {
+      showToast("文档或工作区已变化，请重新确认");
+      return;
+    }
     try {
       cleanupAssetsBtn.disabled = true;
-      cleanupAssetsBtn.textContent = "正在扫描...";
-      const res = await invoke<{ removedCount: number; freedBytes: number }>(
-        "cleanup_orphan_assets",
-        {
-          currentFilePath: localStorage.getItem("typora_last_file") || null,
-        }
+      cleanupAssetsBtn.textContent = "正在整理…";
+      result.textContent = "正在扫描文件…";
+      const res = await invoke<{ removedCount: number; quarantinePath: string | null; failedCount: number }>(
+        "cleanup_orphan_assets", { currentFilePath: current.filePath, workspaceRoot: current.workspaceRoot }
       );
-      if (res.removedCount > 0) {
-        const kb = (res.freedBytes / 1024).toFixed(1);
-        showToast(
-          `已清理 ${res.removedCount} 张未引用孤儿图片，释放 ${kb} KB 空间`,
-          "success"
-        );
-      } else {
-        showToast("扫描完成，当前没有未引用的孤儿图片", "info");
-      }
+      const moved = res.removedCount ? `已隔离 ${res.removedCount} 张图片` : "没有移至隔离目录的图片";
+      const failed = res.failedCount ? `，${res.failedCount} 张处理失败` : "";
+      result.textContent = moved + failed + (res.quarantinePath ? `。恢复时请按原相对路径移回。隔离目录：${res.quarantinePath}` : "。");
+      showToast(moved + failed + "。详情见偏好设置。", res.failedCount ? "error" : "success");
     } catch (err) {
-      showToast(`${err}`, "info");
+      result.textContent = `整理失败：${err}`;
+      showToast("图片整理失败，详情见偏好设置", "error");
     } finally {
       cleanupAssetsBtn.disabled = false;
-      cleanupAssetsBtn.textContent = "清理孤儿图片";
+      cleanupAssetsBtn.textContent = "整理图片…";
     }
   });
 
@@ -805,9 +869,7 @@ function syncFormWithPreferences(modal: HTMLElement, prefs: AppPreferences) {
 }
 
 window.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && prefModalEl && !prefModalEl.classList.contains("hidden")) {
-    prefModalEl.classList.add("hidden");
-  } else if ((e.ctrlKey || e.metaKey) && e.key === ",") {
+  if (!e.defaultPrevented && !e.isComposing && (e.ctrlKey || e.metaKey) && e.key === ",") {
     e.preventDefault();
     openPreferencesModal();
   }

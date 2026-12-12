@@ -1,3 +1,5 @@
+import { showToast } from "../../components/save-dialog";
+import { copyPlainText } from "../clipboard";
 import { isLineInsideFoldedSection, setHeadingFoldEffect } from "./live-preview";
 import { isLikelyUrl, normalizeUrlForLink } from "./inline-boundary-guard";
 import { EditorState, RangeSetBuilder, StateField } from "@codemirror/state";
@@ -17,6 +19,14 @@ import {
   saveTableColumnWidthRatios,
   getSavedTableColumnWidthRatios,
 } from "../markdown-ast-renderer";
+
+// 单元格的可编辑 DOM 比文档早 260ms 更新。快捷保存和切换标签不能只读旧文档。
+const tableFlushers = new WeakMap<HTMLElement, () => void>();
+
+export function flushPendingTableEdit(view: EditorView) {
+  const active = view.dom.querySelector<HTMLElement>("figure.table-figure.focused");
+  if (active) tableFlushers.get(active)?.();
+}
 
 export { isTableDelimiter };
 export type { TableBlock };
@@ -1099,8 +1109,11 @@ class InteractiveTableWidget extends WidgetType {
         updateToolbarPositionAndState();
       });
 
-      cellEditor.addEventListener("input", () => {
-        if (isRebuildingDOM || isUndoingOrRedoing) return;
+      // 候选词尚未上屏时不要启动 260ms 落文档计时器，更不能把拼音写入撤销栈。
+      let composing = false;
+      let compositionChanged = false;
+      const queueCellCommit = () => {
+        if (isRebuildingDOM || isUndoingOrRedoing || !cell.isConnected) return;
         hasUserEdited = true;
         const val = formatHTMLToMarkdown(cell);
         if (rIdx === -1) {
@@ -1115,9 +1128,32 @@ class InteractiveTableWidget extends WidgetType {
             syncToDoc();
           }
         }, 260);
-      });
+      };
 
+      cellEditor.addEventListener("compositionstart", () => {
+        composing = true;
+        compositionChanged = false;
+        if (debouncedInputTimer !== null) {
+          clearTimeout(debouncedInputTimer);
+          debouncedInputTimer = null;
+        }
+      });
+      cellEditor.addEventListener("compositionend", () => {
+        composing = false;
+        if (compositionChanged || hasUserEdited) queueCellCommit();
+        compositionChanged = false;
+      });
+      cellEditor.addEventListener("input", (e) => {
+        if (composing || (e as InputEvent).isComposing) {
+          compositionChanged = true;
+          return;
+        }
+        queueCellCommit();
+      });
       cellEditor.addEventListener("blur", () => {
+        composing = false;
+        if (compositionChanged) queueCellCommit();
+        compositionChanged = false;
         if (
           isRebuildingDOM ||
           isUndoingOrRedoing ||
@@ -1280,6 +1316,12 @@ class InteractiveTableWidget extends WidgetType {
       }
     };
 
+    tableFlushers.set(container, () => {
+      if (debouncedInputTimer !== null && container.isConnected) {
+        flushActiveCellContent();
+        syncToDoc();
+      }
+    });
     renderTableDOM();
 
     let isSelecting = false;
@@ -1534,7 +1576,9 @@ class InteractiveTableWidget extends WidgetType {
           }
           tsvLines.push(rowVals.join("\t"));
         }
-        navigator.clipboard.writeText(tsvLines.join("\n"));
+        void copyPlainText(tsvLines.join("\n")).then((ok) => {
+          if (!ok) showToast("复制单元格失败，请检查剪贴板权限", "info");
+        });
         return;
       }
 

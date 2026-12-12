@@ -1,3 +1,6 @@
+import { pathKey } from "../utils/path-key";
+import { activateDialog } from "./dialog-focus";
+
 export interface RecentFileItem {
   path: string;
   name: string;
@@ -16,36 +19,48 @@ function escapeHtml(str: string): string {
 export function getRecentFiles(): RecentFileItem[] {
   try {
     const raw = localStorage.getItem("typora_recent_files");
-    return raw ? JSON.parse(raw) : [];
+    const items = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(items)) return [];
+    return items.filter((f) => typeof f?.path === "string" && f.path && typeof f.name === "string").slice(0, 20);
   } catch {
     return [];
   }
 }
 
+function displayName(path: string): string {
+  const separator = /windows/i.test(navigator.userAgent) ? /[\\/]/ : /\//;
+  return path.split(separator).pop() || path;
+}
+
 export function addRecentFile(filePath: string) {
   if (!filePath) return;
-  const norm = filePath.replace(/\\/g, "/").toLowerCase();
-  const list = getRecentFiles().filter(
-    (f) => f.path.replace(/\\/g, "/").toLowerCase() !== norm
-  );
-  const name = filePath.replace(/\\/g, "/").split("/").pop() || filePath;
-  list.unshift({ path: filePath, name, lastOpened: Date.now() });
-  if (list.length > 20) list.length = 20;
-  localStorage.setItem("typora_recent_files", JSON.stringify(list));
+  const key = pathKey(filePath);
+  const list = getRecentFiles().filter((f) => pathKey(f.path) !== key);
+  list.unshift({ path: filePath, name: displayName(filePath), lastOpened: Date.now() });
+  try {
+    localStorage.setItem("typora_recent_files", JSON.stringify(list.slice(0, 20)));
+  } catch (e) {
+    // 历史记录写入失败不应导致文档打开/保存被报告为失败。
+    console.warn("无法保存最近文件列表", e);
+  }
 }
 
 export function clearRecentFiles() {
-  localStorage.removeItem("typora_recent_files");
+  try {
+    localStorage.removeItem("typora_recent_files");
+  } catch (e) {
+    console.warn("无法清空最近文件列表", e);
+  }
 }
 
 function fuzzyMatch(text: string, query: string): { matches: boolean; score: number } {
   const t = text.toLowerCase();
-  const q = query.toLowerCase().trim();
+  const q = query;
   if (!q) return { matches: true, score: 0 };
 
   const directIdx = t.indexOf(q);
   if (directIdx !== -1) {
-    return { matches: true, score: 100 - directIdx };
+    return { matches: true, score: 200 - Math.min(99, directIdx) };
   }
 
   let tIdx = 0;
@@ -54,7 +69,7 @@ function fuzzyMatch(text: string, query: string): { matches: boolean; score: num
   while (tIdx < t.length && qIdx < q.length) {
     if (t[tIdx] === q[qIdx]) {
       qIdx++;
-      score += 10;
+      score = Math.min(100, score + 10);
     }
     tIdx++;
   }
@@ -93,17 +108,17 @@ export function initQuickOpen(options: QuickOpenOptions) {
   overlay.className = "ty-quick-open-overlay hidden";
 
   overlay.innerHTML = `
-    <div class="ty-quick-open-box">
+    <div class="ty-quick-open-box" role="dialog" aria-modal="true" aria-label="快速打开文件">
       <div class="quick-open-search-bar">
         <span class="quick-open-icon">${SVG_SEARCH}</span>
-        <input type="text" id="quick-open-input" placeholder="输入文件名快速跳转 (支持首字母模糊匹配)..." spellcheck="false" autocomplete="off" />
-        <span class="quick-open-kbd">ESC 退出</span>
+        <input type="text" id="quick-open-input" role="combobox" aria-label="文件名或路径" aria-expanded="true" aria-controls="quick-open-results" aria-autocomplete="list" placeholder="输入文件名或路径，支持模糊匹配" spellcheck="false" autocomplete="off" />
+        <span class="quick-open-kbd" id="quick-open-status" role="status"></span>
       </div>
-      <div class="quick-open-results" id="quick-open-results"></div>
+      <div class="quick-open-results" id="quick-open-results" role="listbox" aria-label="匹配的文件"></div>
       <div class="quick-open-footer">
         <span>↑↓ 选择</span>
         <span>↵ 打开</span>
-        <span>ESC 关闭</span>
+        <span>Esc 关闭</span>
       </div>
     </div>
   `;
@@ -113,170 +128,209 @@ export function initQuickOpen(options: QuickOpenOptions) {
   const input = overlay.querySelector("#quick-open-input") as HTMLInputElement;
   const resultsContainer = overlay.querySelector("#quick-open-results") as HTMLElement;
 
-  let candidateList: Array<{ path: string; name: string; isRecent: boolean }> = [];
-  let filteredList: Array<{ path: string; name: string; isRecent: boolean }> = [];
+  const status = overlay.querySelector("#quick-open-status") as HTMLElement;
+  type Candidate = { path: string; name: string; isRecent: boolean };
+  let candidateList: Candidate[] = [];
+  let filteredList: Candidate[] = [];
   let selectedIndex = 0;
+  let releaseFocus: (() => void) | null = null;
+  let generation = 0;
+  let loading = false;
+  let loadFailed = false;
+  let composing = false;
+  let pendingFrame: number | null = null;
 
-  async function loadCandidates() {
-    const recent = getRecentFiles().map((r) => ({
-      path: r.path,
-      name: r.name,
-      isRecent: true,
-    }));
-
-    let wsFiles: Array<{ path: string; name: string; isRecent: boolean }> = [];
-    if (options.getWorkspaceFiles) {
-      try {
-        const files = await options.getWorkspaceFiles();
-        const recentPaths = new Set(recent.map((r) => r.path.replace(/\\/g, "/").toLowerCase()));
-        wsFiles = files
-          .filter((f) => !recentPaths.has(f.replace(/\\/g, "/").toLowerCase()))
-          .map((f) => ({
-            path: f,
-            name: f.replace(/\\/g, "/").split("/").pop() || f,
-            isRecent: false,
-          }));
-      } catch (e) {
-        console.warn("读取工作区文件清单失败:", e);
-      }
-    }
-
-    candidateList = [...recent, ...wsFiles];
+  function select(index: number) {
+    if (!filteredList.length) return;
+    const old = resultsContainer.children[selectedIndex];
+    old?.classList.remove("active");
+    old?.setAttribute("aria-selected", "false");
+    selectedIndex = (index + filteredList.length) % filteredList.length;
+    const active = resultsContainer.children[selectedIndex];
+    active.classList.add("active");
+    active.setAttribute("aria-selected", "true");
+    input.setAttribute("aria-activedescendant", active.id);
+    active.scrollIntoView({ block: "nearest" });
   }
 
-  function renderResults() {
-    resultsContainer.innerHTML = "";
-    if (filteredList.length === 0) {
-      resultsContainer.innerHTML = `
-        <div class="quick-open-empty">
-          <span>未找到匹配的文件</span>
-        </div>
-      `;
+  function renderResults(total: number) {
+    resultsContainer.textContent = "";
+    input.removeAttribute("aria-activedescendant");
+    const count = total > filteredList.length ? `显示前 ${filteredList.length} / ${total} 项` : `${total} 项`;
+    status.textContent = loading ? "正在读取工作区…" : loadFailed ? "工作区读取失败" : count;
+    if (!filteredList.length) {
+      const empty = document.createElement("div");
+      empty.className = "quick-open-empty";
+      empty.textContent = loading ? "正在读取工作区文件…" : loadFailed ? "暂时无法读取工作区，请重试"
+        : candidateList.length ? "没有匹配的文件，试试更短的关键词" : "暂无最近文件。打开文件夹后，可在这里快速切换笔记。";
+      resultsContainer.appendChild(empty);
       return;
     }
 
+    const fragment = document.createDocumentFragment();
     filteredList.forEach((item, idx) => {
       const itemEl = document.createElement("div");
-      itemEl.className = `quick-open-item ${idx === selectedIndex ? "active" : ""}`;
+      itemEl.className = "quick-open-item";
+      itemEl.id = "quick-open-option-" + idx;
+      itemEl.setAttribute("role", "option");
+      itemEl.setAttribute("aria-selected", "false");
       itemEl.dataset.index = String(idx);
-
-      const badge = item.isRecent
-        ? `<span class="quick-open-badge recent">最近</span>`
-        : `<span class="quick-open-badge ws">工作区</span>`;
-
-      const displayPath = item.path.length > 55 ? "..." + item.path.slice(-52) : item.path;
-
+      itemEl.title = item.path;
+      const displayPath = item.path.length > 55 ? "…" + item.path.slice(-52) : item.path;
       itemEl.innerHTML = `
         <div class="item-left">
           <span class="file-icon">${SVG_FILE_MD}</span>
           <div class="file-info">
             <div class="file-name">${escapeHtml(item.name)}</div>
-            <div class="file-path" title="${escapeHtml(item.path)}">${escapeHtml(displayPath)}</div>
+            <div class="file-path">${escapeHtml(displayPath)}</div>
           </div>
         </div>
-        <div class="item-right">${badge}</div>
+        <span class="quick-open-badge ${item.isRecent ? "recent" : "ws"}">${item.isRecent ? "最近" : "工作区"}</span>
       `;
-
-      itemEl.addEventListener("click", () => {
-        close();
-        options.onOpenFile(item.path);
-      });
-
-      resultsContainer.appendChild(itemEl);
+      fragment.appendChild(itemEl);
     });
-
-    const activeEl = resultsContainer.querySelector(`.quick-open-item.active`) as HTMLElement;
-    if (activeEl) {
-      activeEl.scrollIntoView({ block: "nearest" });
-    }
+    resultsContainer.appendChild(fragment);
+    select(selectedIndex);
   }
 
-  function filterCandidates() {
-    const query = input.value.trim();
+  function filterCandidates(keepSelection = false) {
+    if (pendingFrame !== null) cancelAnimationFrame(pendingFrame);
+    pendingFrame = null;
+    const previous = keepSelection ? filteredList[selectedIndex]?.path : null;
+    const query = input.value.trim().toLowerCase();
+    let total = candidateList.length;
     if (!query) {
       filteredList = candidateList.slice(0, 30);
     } else {
-      const scored = candidateList
-        .map((item) => {
-          const matchName = fuzzyMatch(item.name, query);
-          const matchPath = fuzzyMatch(item.path, query);
-          const score = Math.max(matchName.score * 1.5, matchPath.score);
-          const matches = matchName.matches || matchPath.matches;
-          return { item, matches, score };
-        })
-        .filter((res) => res.matches)
-        .sort((a, b) => b.score - a.score);
-
-      filteredList = scored.map((s) => s.item).slice(0, 40);
+      // 仅保留最高分的 40 个结果，避免对整个大工作区分配对象并排序。
+      const best: { item: Candidate; score: number }[] = [];
+      total = 0;
+      for (const item of candidateList) {
+        const name = fuzzyMatch(item.name, query);
+        const path = fuzzyMatch(item.path, query);
+        if (!name.matches && !path.matches) continue;
+        total++;
+        const score = Math.max(name.score * 1.5, path.score);
+        if (best.length === 40 && score <= best[39].score) continue;
+        let at = best.length;
+        while (at && best[at - 1].score < score) at--;
+        best.splice(at, 0, { item, score });
+        if (best.length > 40) best.pop();
+      }
+      filteredList = best.map(({ item }) => item);
     }
-
-    selectedIndex = 0;
-    renderResults();
+    selectedIndex = previous ? Math.max(0, filteredList.findIndex((f) => f.path === previous)) : 0;
+    renderResults(total);
   }
 
   async function open() {
-    overlay.classList.remove("hidden");
+    if (releaseFocus) {
+      input.focus();
+      input.select();
+      return;
+    }
+    const request = ++generation;
+    composing = false;
     input.value = "";
-    await loadCandidates();
+    candidateList = getRecentFiles().map(({ name, path }) => ({ name, path, isRecent: true }));
+    loading = Boolean(options.getWorkspaceFiles);
+    loadFailed = false;
+    // 先接管输入焦点并展示最近文件，不能等目录 IPC 返回才允许输入。
+    releaseFocus = activateDialog(overlay, input, close);
     filterCandidates();
-    input.focus();
+    if (!options.getWorkspaceFiles) return;
+    try {
+      const files = await options.getWorkspaceFiles();
+      if (request !== generation) return;
+      const seen = new Set(candidateList.map((f) => pathKey(f.path)));
+      for (const path of files) {
+        const key = pathKey(path);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        candidateList.push({ path, name: displayName(path), isRecent: false });
+      }
+    } catch (e) {
+      if (request !== generation) return;
+      loadFailed = true;
+      console.warn("读取工作区文件清单失败:", e);
+    }
+    loading = false;
+    if (!composing) filterCandidates(pendingFrame === null);
   }
 
   function close() {
-    overlay.classList.add("hidden");
+    if (!releaseFocus) return;
+    generation++;
+    if (pendingFrame !== null) cancelAnimationFrame(pendingFrame);
+    pendingFrame = null;
+    releaseFocus();
+    releaseFocus = null;
+    candidateList = [];
+    filteredList = [];
+    resultsContainer.textContent = "";
+    input.removeAttribute("aria-activedescendant");
   }
 
   function toggle() {
-    if (overlay.classList.contains("hidden")) {
-      open();
-    } else {
-      close();
-    }
+    if (releaseFocus) close();
+    else void open();
+  }
+
+  function choose(index: number) {
+    const target = filteredList[index];
+    if (!target) return;
+    close();
+    options.onOpenFile(target.path);
   }
 
   overlay.addEventListener("click", (e) => {
-    if (e.target === overlay) {
-      close();
-    }
+    if (e.target === overlay) close();
   });
-
+  resultsContainer.addEventListener("mousedown", (e) => e.preventDefault());
+  resultsContainer.addEventListener("click", (e) => {
+    const row = (e.target as HTMLElement).closest<HTMLElement>(".quick-open-item");
+    if (row && pendingFrame === null && !composing) choose(Number(row.dataset.index));
+  });
+  input.addEventListener("compositionstart", () => {
+    composing = true;
+    if (pendingFrame !== null) cancelAnimationFrame(pendingFrame);
+    pendingFrame = null;
+  });
+  input.addEventListener("compositionend", () => {
+    composing = false;
+    if (releaseFocus) filterCandidates();
+  });
   input.addEventListener("input", () => {
-    filterCandidates();
+    if (composing || pendingFrame !== null) return;
+    pendingFrame = requestAnimationFrame(() => filterCandidates());
   });
-
+  function isShortcut(e: KeyboardEvent) {
+    return (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "p";
+  }
   input.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") {
+    if (e.isComposing || e.keyCode === 229 || composing) {
+      e.stopPropagation();
+      return;
+    }
+    if (isShortcut(e)) {
+      e.stopPropagation();
       e.preventDefault();
       close();
-    } else if (e.key === "ArrowDown") {
-      e.preventDefault();
-      if (filteredList.length > 0) {
-        selectedIndex = (selectedIndex + 1) % filteredList.length;
-        renderResults();
-      }
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      if (filteredList.length > 0) {
-        selectedIndex = (selectedIndex - 1 + filteredList.length) % filteredList.length;
-        renderResults();
-      }
-    } else if (e.key === "Enter") {
-      e.preventDefault();
-      if (filteredList.length > 0 && filteredList[selectedIndex]) {
-        const target = filteredList[selectedIndex];
-        close();
-        options.onOpenFile(target.path);
-      }
+      return;
     }
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Enter") return;
+    e.preventDefault();
+    if (pendingFrame !== null) filterCandidates();
+    if (e.key === "Enter") choose(selectedIndex);
+    else select(selectedIndex + (e.key === "ArrowDown" ? 1 : -1));
   });
 
   window.addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "p") {
+    if (!e.defaultPrevented && !e.isComposing && e.keyCode !== 229 && isShortcut(e)) {
       e.preventDefault();
       toggle();
     }
   });
-
   quickOpenInstance = { open, close, toggle };
   return quickOpenInstance;
 }

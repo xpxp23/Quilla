@@ -718,9 +718,7 @@ function isStructuralLineText(text: string): boolean {
     t.startsWith("~~~") ||
     t.startsWith("$$") ||
     t.includes("|") ||
-    t === "---" ||
-    t === "***" ||
-    t === "___" ||
+    /^(?:-{3,}|\*{3,}|_{3,})$/.test(t) ||
     t === "..." ||
     /^\[TOC\]$/i.test(t) ||
     /(?:^|\s)\^[a-zA-Z0-9_\-]+\s*$/.test(t)
@@ -731,7 +729,7 @@ function isStructuralLineText(text: string): boolean {
 }
 
 function isLineTouchingCachedStructure(value: DocStructure, ln: number): boolean {
-  if (ln <= Math.max(3, value.frontMatterEndLine + 1)) return true;
+  if (ln <= value.frontMatterEndLine) return true;
   if (value.codeLineSet.has(ln)) return true;
   if (value.headings.some((h) => h.line === ln)) return true;
   if (value.hrLines.includes(ln) || value.tocLines.includes(ln)) return true;
@@ -763,6 +761,7 @@ export const docStructureField = StateField.define<DocStructure>({
     let canIncrementalShift = true;
     let rangeCount = 0;
     let pivotLineA = 0;
+    const changedCode = new Set<CodeFenceRange>();
 
     tr.changes.iterChangedRanges((fromA, toA, fromB, toB) => {
       rangeCount++;
@@ -777,18 +776,32 @@ export const docStructureField = StateField.define<DocStructure>({
       const lineBStart = tr.state.doc.lineAt(fromB);
       const lineBEnd = tr.state.doc.lineAt(toB);
       pivotLineA = lineAEnd.number;
+      // 多区间一增一删即使总行数不变，中间章节仍会移位。
+      if (lineBEnd.number - lineBStart.number - (lineAEnd.number - lineAStart.number) !== deltaLines) {
+        canIncrementalShift = false;
+        return;
+      }
+      // 未闭合的 YAML 头可能因前 45 行增删而进入/离开识别窗口。
+      if (deltaLines !== 0 && lineAStart.number <= 45 && tr.startState.doc.line(1).text.trim() === "---") {
+        canIncrementalShift = false;
+        return;
+      }
 
       // 若是代码块内部单行打字 (deltaLines === 0) 且不触碰首尾围栏行与 ```/~~~，允许直接走 O(K) mapPos 快速通道 (瓶颈 3 修复)
       const isPureInteriorCodeEdit =
         deltaLines === 0 &&
         lineAStart.number === lineAEnd.number &&
-        value.codeRanges.some(
-          (cr) => lineAStart.number > cr.startLine && lineAStart.number < cr.endLine
-        ) &&
+        lineBStart.number === lineBEnd.number &&
         !/^\s*(?:>\s*)*(`{3,}|~{3,})/.test(tr.startState.doc.line(lineAStart.number).text) &&
         !/^\s*(?:>\s*)*(`{3,}|~{3,})/.test(tr.state.doc.line(lineBStart.number).text);
 
-      if (!isPureInteriorCodeEdit) {
+      const code = isPureInteriorCodeEdit && value.codeRanges.find(
+        (cr) => lineAStart.number > cr.startLine && lineAStart.number < cr.endLine
+      );
+
+      if (code) {
+        changedCode.add(code);
+      } else {
         // 检查旧文档受影响的所有行是否触及任何块级结构
         for (let ln = lineAStart.number; ln <= lineAEnd.number; ln++) {
           if (
@@ -814,6 +827,13 @@ export const docStructureField = StateField.define<DocStructure>({
       if (deltaLines === 0) {
         return {
           ...value,
+          // 格式化和复制直接读取 codeText；只映射坐标会把最近的编辑覆盖成旧值。
+          codeRanges: changedCode.size === 0 ? value.codeRanges : value.codeRanges.map((cr) => {
+            if (!changedCode.has(cr)) return cr;
+            const start = tr.newDoc.line(cr.startLine + 1).from;
+            const end = tr.newDoc.line(cr.unclosed ? cr.endLine : cr.endLine - 1).to;
+            return { ...cr, codeText: tr.newDoc.sliceString(start, end) };
+          }),
           mermaidBlocks:
             value.mermaidBlocks.length === 0
               ? value.mermaidBlocks

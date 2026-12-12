@@ -1,3 +1,4 @@
+import { copyPlainText } from "../clipboard";
 import {
   Decoration,
   DecorationSet,
@@ -1246,14 +1247,24 @@ class TransclusionWidget extends WidgetType {
       previewContainer.innerHTML = htmlLines.join("");
     };
 
+    let resolved: { filePath: string | null; content: string } | null = null;
+    let generation = 0;
     const loadContent = () => {
+      const seq = ++generation;
       fetchTransclusionSectionContent(
         this.targetDoc,
         this.heading,
-        view.state.doc.toString()
+        view.state.doc.toString(),
+        getViewDocumentPath(view),
       ).then((res) => {
+        if (seq !== generation || !previewContainer.isConnected) return;
+        resolved = res.found ? res : null;
         if (!res.found) {
-          previewContainer.innerHTML = `<span class="cm-transclusion-missing">未找到目标笔记 “${this.targetDoc}”，点击右上角“跳转源文”可一键创建该笔记</span>`;
+          const hint = document.createElement("span");
+          hint.className = "cm-transclusion-missing";
+          hint.textContent = `找不到唯一的目标笔记“${this.targetDoc}”，请检查链接或从文件树打开`;
+          previewContainer.textContent = "";
+          previewContainer.appendChild(hint);
         } else {
           renderPreviewHtml(res.content);
         }
@@ -1266,6 +1277,12 @@ class TransclusionWidget extends WidgetType {
     header.querySelector('[data-act="sync-edit"]')?.addEventListener("click", (e) => {
       e.stopPropagation();
       if (body.querySelector(".transclusion-inline-editor")) return;
+      const baseline = resolved;
+      const sourcePath = getViewDocumentPath(view);
+      if (!baseline || !this.heading) {
+        showToast("请先定位唯一的笔记标题或块，再同步修改", "info");
+        return;
+      }
 
       const editorWrap = document.createElement("div");
       editorWrap.className = "transclusion-inline-editor";
@@ -1294,17 +1311,22 @@ class TransclusionWidget extends WidgetType {
       };
 
       const commitSync = async () => {
+        if (!editorWrap.isConnected || getViewDocumentPath(view) !== sourcePath) return;
         const newVal = textarea.value;
         const ok = await updateTransclusionSectionContent(
           this.targetDoc,
           this.heading,
           newVal,
-          view
+          view,
+          sourcePath,
+          baseline
         );
         if (ok) {
           closeInlineEditor();
           renderPreviewHtml(newVal);
           showToast(`已双向同步更新源块：${this.displayText}`, "success");
+        } else {
+          showToast("源块已变化或无法唯一定位，未覆盖原文", "error");
         }
       };
 
@@ -1719,9 +1741,9 @@ class CodeBlockHeaderWidget extends WidgetType {
         return;
       }
       const formatted = formatCodeSnippet(currentCode, currentLang);
-      if (range && range.endLine > range.startLine + 1 && formatted !== currentCode) {
+      if (range && range.endLine > range.startLine && formatted !== currentCode) {
         const bodyStart = view.state.doc.line(range.startLine + 1).from;
-        const bodyEnd = view.state.doc.line(range.endLine - 1).to;
+        const bodyEnd = view.state.doc.line(range.unclosed ? range.endLine : range.endLine - 1).to;
         view.dispatch({
           changes: { from: bodyStart, to: bodyEnd, insert: formatted },
           userEvent: "input.code.format",
@@ -1757,7 +1779,8 @@ class CodeBlockHeaderWidget extends WidgetType {
       e.stopPropagation();
       const { range } = resolveDynamicCodeRange();
       const textToCopy = range ? range.codeText : this.codeText;
-      navigator.clipboard.writeText(textToCopy).then(() => {
+      void copyPlainText(textToCopy).then((ok) => {
+        if (!ok) return showToast("复制代码失败，请检查剪贴板权限", "info");
         copyBtn.innerHTML = checkSvg;
         copyBtn.classList.add("copied");
         setTimeout(() => {
@@ -1920,15 +1943,17 @@ class TocWidget extends WidgetType {
       empty.textContent = "文档暂无标题";
       card.appendChild(empty);
     } else {
-      const minLvl = Math.min(...structure.headings.map((h) => h.level));
+      const minLvl = structure.headings.reduce((min, h) => Math.min(min, h.level), 6);
       for (const h of structure.headings) {
         const li = document.createElement("li");
         li.className = `cm-toc-item cm-toc-level-${h.level}`;
         li.style.paddingLeft = `${Math.max(0, h.level - minLvl) * 16}px`;
         li.textContent = h.text;
-        const targetPos = h.from;
         li.addEventListener("click", (e) => {
           e.stopPropagation();
+          // 同一行之前的文字长度可能变化，旧的字符偏移已无效。
+          if (h.line > view.state.doc.lines) return;
+          const targetPos = view.state.doc.line(h.line).from;
           view.dispatch({
             selection: { anchor: targetPos },
             effects: [EditorView.scrollIntoView(targetPos, { y: "start", yMargin: 40 })],
@@ -1952,13 +1977,14 @@ class TocWidget extends WidgetType {
     return card;
   }
 
-  updateDOM(dom: HTMLElement): boolean {
+  updateDOM(dom: HTMLElement, _view: EditorView, previous: this): boolean {
+    if (previous.headingsSignature !== this.headingsSignature) return false;
     dom.dataset.linePos = String(this.linePos);
     return true;
   }
 
   eq(other: TocWidget) {
-    return other.headingsSignature === this.headingsSignature;
+    return other.linePos === this.linePos && other.headingsSignature === this.headingsSignature;
   }
 }
 

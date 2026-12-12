@@ -1,8 +1,8 @@
+import { documentTextMatches, preserveDocumentEol } from "./utils/document-text";
+import { pathKey, isPathWithin } from "./utils/path-key";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import "katex/dist/katex.min.css";
-import katex from "katex";
-import mermaid from "mermaid";
 import {
   createEditor,
   createEditorStateForView,
@@ -36,6 +36,7 @@ import { initQuickOpen, addRecentFile } from "./components/quick-open";
 import { initStatsPopover } from "./components/stats-popover";
 import {
   getPreferences,
+  setAssetCleanupContext,
   applyPreferencesToDOM,
   onPreferencesChange,
   openPreferencesModal,
@@ -108,7 +109,7 @@ version: 0.15.0
 内置 **墨观（Inkstone）** 中国风主题——玄墨 / 宣纸 / 沧海 / 青瓷等六个变体，色值取自 526 个中国传统色，遵循「红做记号、青做动作」的配色伦理；点击底部状态栏的「主题」即可在卡片式面板中切换，也可跟随系统深浅色自动换房间。
 
 > [!TIP] Quilla v0.15.0 核心演进与生产力跃升
-> - **第四阶段 · 零延迟分屏、Git/WebDAV 三方合并、Canvas 无限白板与幻灯片演示**：同文档分屏升级为 CodeMirror \`Transaction\` 0ms 镜像转发与行级对齐同步滚动；内置免插件 Git / WebDAV 增量同步与 Myers Diff 三方冲突合并台 (\`Ctrl+Alt+S\`)；新增 **Canvas 无限白板** (\`Ctrl+Alt+C\`) 与 **全屏幻灯片演示模式** (\`F5\`，含朱砂激光笔与演讲者备注)。
+> - **同文档左右分屏**：两个视图同步编辑，可独立定位、折叠，并按行对齐滚动。
 > - **第一阶段 · 统一词法与独立多实例分屏**：全新 \`inline-tokenizer.ts\` 统一双端内联词法解析并内置中文数字区间（如 1~2周、3~6个月）3 层边界守卫；分屏状态与文档路径迁入 CodeMirror \`StateField\` 实现真正的多实例隔离。
 > - **第二阶段 · 表格深层增强、多卡自动切片与 PDF 矢量书签**：支持表格列宽拖拽比例持久化与 \`Shift+Enter\` 可视化多行软回车；海报长图新增 ` + "`375px / 430px`" + ` 手机视口及 **小红书 3:4 / 朋友圈 9:16 多卡片自动分页切片**；PDF 导出自动注入 H1~H6 原生可折叠目录书签。
 > - **第三阶段 · 增量全文检索引擎、块级双向同步与主题工作坊**：Rust 倒排分词与 Bigram 增量检索引擎实现毫秒级检索与 \`#标签\` 组合过滤；支持 \`![[笔记#^block-id]]\` 块级嵌入原位双向同步编辑；内置 **主题与排版预设工作坊（Theme Studio）**。
@@ -195,7 +196,13 @@ class App {
   private backlinksCtrl: BacklinksController | null = null;
   private currentHeadings: OutlineHeading[] = [];
   private autoSaveTimer: any = null;
-  private isClosingConfirmationOpen: boolean = false;
+  private pendingTabSaves = new Set<string>();
+  private searchSequence = 0;
+  private workspaceSequence = 0;
+  private workspaceSwitchPending = false;
+  private workspaceRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+  private isClosingConfirmationOpen = false;
+  private allowWindowUnload = false;
   private searchCaseSensitive: boolean = false;
   private searchDebounceTimer: any = null;
   private lastSelfSaveInfo: { path: string; timestamp: number } = { path: "", timestamp: 0 };
@@ -337,7 +344,7 @@ class App {
       onTabCloseConfirm: async (tab) => {
         if (!tab.isModified) return "discard";
         this.tabsManager?.activateTab(tab.id);
-        return this.confirmDiscardOrSave();
+        return this.confirmDiscardOrSave(tab);
       },
       onNewBlankTabRequest: () => {
         this.newFile();
@@ -345,17 +352,18 @@ class App {
       onOpenFileRequest: (filePath) => {
         this.loadFile(filePath);
       },
+      onOpenWorkspaceRequest: (folderPath) => { void this.loadWorkspace(folderPath); },
       onSaveTabRequest: async (tab) => {
         if (this.tabsManager && tab.id !== this.tabsManager.getActiveTab()?.id) {
           this.tabsManager.activateTab(tab.id);
         }
-        await this.saveFile(false);
+        await this.saveFile(false, tab);
       },
       onSaveTabAsRequest: async (tab) => {
         if (this.tabsManager && tab.id !== this.tabsManager.getActiveTab()?.id) {
           this.tabsManager.activateTab(tab.id);
         }
-        await this.saveFileAs();
+        await this.saveFileAs(tab);
       },
       onOpenInNewWindowRequest: async (tab) => {
         await this.openTabInNewWindow(tab);
@@ -383,6 +391,16 @@ class App {
       });
     }
 
+    setAssetCleanupContext(() => {
+      const tabs = this.tabsManager;
+      tabs?.snapshotActiveTabState();
+      return {
+        workspaceRoot: this.currentWorkspaceRoot,
+        filePath: this.currentFilePath,
+        hasDirtyTabs: this.pendingTabSaves.size > 0 ||
+          (tabs?.getAllTabs().some((tab) => tab.isModified) ?? this.isModified),
+      };
+    });
     this.findReplaceCtrl = initFindReplace(this.editorView, () => this.tabsManager?.getFocusedView() || this.editorView!);
 
     const quickOpen = initQuickOpen({
@@ -449,24 +467,35 @@ class App {
     });
 
     // 监听系统双击 .md 文件热唤起与单实例转发事件 (Single-Instance IPC / macOS RunEvent::Opened)
-    listen<string>("quilla-open-external-file", async (event) => {
-      const extPath = event.payload;
-      if (extPath && typeof extPath === "string" && extPath.trim()) {
-        const cleanPath = extPath.trim();
-        const isDir = await invoke<boolean>("check_is_directory", { path: cleanPath }).catch(
-          () => false
-        );
-        if (isDir) {
-          await this.loadWorkspace(cleanPath).catch(() => {});
-          return;
+    const openExternal = async (path: string, restoreWorkspace = false) => {
+      if (typeof path !== "string" || !path.trim()) return;
+      const isDir = await invoke<boolean>("check_is_directory", { path }).catch(() => false);
+      if (isDir) {
+        await this.loadWorkspace(path).catch(() => {});
+        return;
+      }
+      if (restoreWorkspace) {
+        const lastWorkspace = localStorage.getItem("typora_last_workspace");
+        if (lastWorkspace) await this.loadWorkspace(lastWorkspace, true).catch(() => {});
+      }
+      await this.loadFile(path);
+      if (!this.currentWorkspaceRoot) {
+        const parentDir = path.replace(/[\\/][^\\/]+$/, "");
+        if (parentDir && parentDir !== path) {
+          await this.loadWorkspace(parentDir, true).catch(() => {});
         }
-        await this.loadFile(cleanPath);
-        if (!this.currentWorkspaceRoot) {
-          const parentDir = cleanPath.replace(/[\\/][^\\/]+$/, "");
-          if (parentDir && parentDir !== cleanPath) {
-            await this.loadWorkspace(parentDir, true).catch(() => {});
-          }
-        }
+      }
+    };
+    // Serialize multi-selection, including launches received during initial loading.
+    // Starting two reads concurrently makes the latest-read guard discard a valid open.
+    let releaseExternal!: () => void;
+    let externalTail = new Promise<void>((resolve) => { releaseExternal = resolve; });
+    await listen<string | string[]>("quilla-open-external-file", (event) => {
+      const paths = Array.isArray(event.payload) ? event.payload : [event.payload];
+      for (const path of paths) {
+        externalTail = externalTail.then(() => openExternal(path)).catch((error) => {
+          console.warn("打开外部文件失败:", error);
+        });
       }
     }).catch(() => {});
 
@@ -484,9 +513,9 @@ class App {
         if (currentWinLabel && event.payload?.sourceWindow === currentWinLabel) {
           return;
         }
-        const normSaved = savedPath.replace(/\\/g, "/").toLowerCase();
+        const normSaved = pathKey(savedPath);
         if (
-          normSaved === this.lastSelfSaveInfo.path &&
+          !currentWinLabel && normSaved === this.lastSelfSaveInfo.path &&
           Date.now() - this.lastSelfSaveInfo.timestamp < 2500
         ) {
           return;
@@ -495,13 +524,14 @@ class App {
           const diskContent = await invoke<string>("read_file_content", {
             path: savedPath,
           });
+          if (this.tabsManager?.getAllTabs().some((tab) =>
+            tab.filePath && pathKey(tab.filePath) === normSaved && this.pendingTabSaves.has(tab.id)
+          )) return;
           this.tabsManager?.syncExternalFileSaved(savedPath, diskContent);
-          if (
-            this.currentFilePath &&
-            this.currentFilePath.replace(/\\/g, "/").toLowerCase() === normSaved &&
-            !this.isModified
-          ) {
-            this.savedContent = diskContent;
+          const activeTab = this.tabsManager?.getActiveTab();
+          if (activeTab?.filePath && pathKey(activeTab.filePath) === normSaved) {
+            this.savedContent = activeTab.savedContent;
+            this.handleContentChange(this.tabsManager!.getTabDocument(activeTab).toString());
           }
         } catch {
           // ignore
@@ -511,22 +541,32 @@ class App {
 
     // 监听来自 Rust WorkspaceWatcher 的工作区与当前文件外部磁盘变动事件
     listen<{ paths: string[]; kind: string }>("workspace-fs-changed", async (event) => {
-      if (this.currentWorkspaceRoot) {
-        this.loadWorkspace(this.currentWorkspaceRoot, true);
+      const watchedRoot = this.currentWorkspaceRoot;
+      if (watchedRoot) {
+        clearTimeout(this.workspaceRefreshTimer);
+        this.workspaceRefreshTimer = setTimeout(() => {
+          if (this.currentWorkspaceRoot === watchedRoot && !this.workspaceSwitchPending) {
+            void this.loadWorkspace(watchedRoot, true, true);
+          }
+        }, 240);
       }
       if (this.currentFilePath && event.payload?.paths) {
-        const normActive = this.currentFilePath.replace(/\\/g, "/").toLowerCase();
+        const normActive = pathKey(this.currentFilePath);
         const isCurrentModifiedExternally = event.payload.paths.some(
-          (p) => p.replace(/\\/g, "/").toLowerCase() === normActive
+          (p) => pathKey(p) === normActive
         );
         if (isCurrentModifiedExternally && event.payload.kind === "modify") {
           try {
+            const capturedTab = this.tabsManager?.getActiveTab();
             const diskContent = await invoke<string>("read_file_content", {
               path: this.currentFilePath,
             });
+            if (!this.currentFilePath || pathKey(this.currentFilePath) !== normActive ||
+                this.tabsManager?.getActiveTab() !== capturedTab ||
+                (capturedTab && this.pendingTabSaves.has(capturedTab.id))) return;
             const currentDoc = this.editorView?.state.doc.toString() || "";
-            if (diskContent !== currentDoc) {
-              if (!this.isModified && this.editorView) {
+            if (!documentTextMatches(currentDoc, diskContent)) {
+              if (documentTextMatches(currentDoc, this.savedContent) && this.editorView) {
                 this.savedContent = diskContent;
                 const prevScroll = this.editorView.scrollDOM.scrollTop;
                 const prevHead = Math.min(
@@ -545,7 +585,7 @@ class App {
                 );
                 showToast("外部文件已更新，内容已自动同步", "info");
               } else {
-                showToast("注意：当前文档在外部被修改，保存时将覆盖外部改动", "info");
+                showToast("当前文档在外部被修改。将保留编辑和磁盘文件，可另存为副本。", "info");
               }
             }
           } catch {
@@ -740,7 +780,7 @@ class App {
     window.addEventListener("beforeunload", (e) => {
       const anyDirty =
         this.isModified || (this.tabsManager?.getAllTabs().some((t) => t.isModified) ?? false);
-      if (anyDirty) {
+      if (anyDirty && !this.allowWindowUnload) {
         e.preventDefault();
         e.returnValue = "";
       }
@@ -760,6 +800,7 @@ class App {
 
     searchInput?.addEventListener("input", () => {
       clearTimeout(this.searchDebounceTimer);
+      ++this.searchSequence;
       const val = searchInput.value.trim();
       if (!val) {
         const resultsContainer = document.getElementById("workspace-search-results");
@@ -781,7 +822,7 @@ class App {
     });
 
     const isNewWin = await invoke<boolean>("is_blank_new_window").catch(() => false);
-    const cliFile = await invoke<string | null>("get_cli_open_file").catch(() => null);
+    const cliFiles = await invoke<string[]>("get_cli_open_files").catch(() => []);
 
     const urlParams = new URLSearchParams(window.location.search);
     const urlTransfer = urlParams.get("transfer");
@@ -789,9 +830,8 @@ class App {
     const urlNew = urlParams.get("new");
 
     if (urlTransfer) {
-      const transferKey = `quilla_window_transfer_${decodeURIComponent(urlTransfer)}`;
+      const transferKey = `quilla_window_transfer_${urlTransfer}`;
       const rawTransfer = localStorage.getItem(transferKey);
-      localStorage.removeItem(transferKey);
       if (rawTransfer) {
         try {
           const payload = JSON.parse(rawTransfer);
@@ -811,30 +851,21 @@ class App {
             setViewDocumentPath(this.editorView, active.filePath);
             this.tabsManager?.renderTabs();
             this.syncFromActiveTab(active);
+            if (active.isModified) {
+              saveRecoverySnapshot(active.filePath, payload.content ?? "", active.title, undefined, active.id);
+            }
+            localStorage.setItem(transferKey + "::ack", "1");
           }
         } catch (e) {
           console.warn("解析跨窗口标签迁移数据失败:", e);
         }
       }
-    } else if (cliFile || urlOpen) {
-      const target = cliFile || decodeURIComponent(urlOpen!);
-      const isDir = await invoke<boolean>("check_is_directory", { path: target }).catch(
-        () => false
-      );
-      if (isDir) {
-        await this.loadWorkspace(target).catch(() => {});
-      } else {
-        const lastWorkspace = localStorage.getItem("typora_last_workspace");
-        if (lastWorkspace) {
-          await this.loadWorkspace(lastWorkspace, true).catch(() => {});
-        }
-        await this.loadFile(target);
-        if (!this.currentWorkspaceRoot) {
-          const parentDir = target.replace(/[\\/][^\\/]+$/, "");
-          if (parentDir && parentDir !== target) {
-            await this.loadWorkspace(parentDir, true).catch(() => {});
-          }
-        }
+    } else if (cliFiles.length || urlOpen) {
+      const targets = cliFiles.length ? cliFiles : [urlOpen!];
+      for (const [index, path] of targets.entries()) {
+        await openExternal(path, index === 0).catch((error) => {
+          console.warn("打开启动文件失败:", error);
+        });
       }
     } else if (isNewWin || urlNew === "1") {
       const active = this.tabsManager?.getActiveTab();
@@ -878,6 +909,7 @@ class App {
       }
     }
 
+    releaseExternal();
     // 刷新侧边栏标签云
     this.refreshSidebarTags();
 
@@ -886,47 +918,36 @@ class App {
       isNewWin ||
       urlNew === "1" ||
       Boolean(urlTransfer) ||
-      Boolean(cliFile) ||
+      cliFiles.length > 0 ||
       Boolean(urlOpen);
 
     if (!isExplicitSpawn) {
       await checkAndPromptRecovery(async (snapshot) => {
-        this.currentFilePath = snapshot.filePath;
-        setActiveDocumentPath(snapshot.filePath);
-        if (this.editorView) {
-          setViewDocumentPath(this.editorView, snapshot.filePath);
-        }
+        let diskContent = "";
         if (snapshot.filePath) {
-          try {
-            this.savedContent = await invoke<string>("read_file_content", {
-              path: snapshot.filePath,
-            });
-          } catch {
-            this.savedContent = "";
-          }
-        } else {
-          this.savedContent = "";
+          diskContent = await invoke<string>("read_file_content", { path: snapshot.filePath }).catch(() => "");
         }
-        if (this.editorView) {
-          resetEditorDocument(this.editorView, snapshot.content);
-          setViewDocumentPath(this.editorView, snapshot.filePath);
-          this.editorView.focus();
-        }
-        if (this.tabsManager) {
-          const active = this.tabsManager.getActiveTab();
-          if (active && this.editorView) {
-            active.filePath = snapshot.filePath;
-            active.title =
-              snapshot.title ||
-              (snapshot.filePath ? snapshot.filePath.split(/[\\/]/).pop()! : "未命名.md");
-            active.savedContent = this.savedContent;
-            active.editorState = this.editorView.state;
-            active.isModified = true;
-            this.tabsManager.renderTabs();
-          }
-        }
-        const treeContainer = document.getElementById("file-library-tree");
-        syncActiveTreeItem(treeContainer, snapshot.filePath);
+        const tabs = this.tabsManager;
+        const view = this.editorView;
+        if (!tabs || !view) return;
+        // A clean tab for this file can accept the draft. Never replace an
+        // editor that received edits while the recovery banner was visible.
+        const existing = snapshot.filePath ? tabs.getAllTabs().find((tab) =>
+          tab.filePath && pathKey(tab.filePath) === pathKey(snapshot.filePath!)
+        ) : undefined;
+        if (existing) tabs.flushTabEdits(existing);
+        const reuse = existing && documentTextMatches(tabs.getTabDocument(existing).toString(), existing.savedContent);
+        const active = reuse ? existing : tabs.createNewBlankTab("");
+        const path = existing && !reuse ? null : snapshot.filePath;
+        if (reuse) tabs.activateTab(active.id);
+        active.filePath = path;
+        active.title = existing && !reuse ? `恢复：${snapshot.title}` : snapshot.title;
+        active.savedContent = path ? diskContent : "";
+        active.editorState = createEditorStateForView(view, snapshot.content);
+        view.setState(active.editorState);
+        active.isModified = !documentTextMatches(view.state.doc.toString(), active.savedContent);
+        tabs.renderTabs();
+        this.syncFromActiveTab(active);
         this.handleContentChange(snapshot.content);
         showToast("已恢复未保存的文档草稿", "success");
       });
@@ -1141,67 +1162,61 @@ class App {
     }
   }
 
-  private async createNewWindow(filePath?: string | null, transferId?: string | null) {
+  private async createNewWindow(filePath?: string | null, transferId?: string | null): Promise<boolean> {
     try {
       await invoke("create_new_window", {
         filePath: filePath || null,
         transferId: transferId || null,
       });
+      return true;
     } catch (err) {
       console.error("新建窗口失败:", err);
       showToast(`新建窗口失败: ${err}`, "error");
+      return false;
     }
   }
 
   private async openTabInNewWindow(tab: DocumentTab) {
-    this.tabsManager?.snapshotActiveTabState();
-    const isActive = this.tabsManager?.getActiveTab()?.id === tab.id;
-    const currentContent =
-      isActive && this.editorView
-        ? this.editorView.state.doc.toString()
-        : tab.editorState.doc.toString();
-
-    let savedContent = tab.savedContent;
-    let isModified = tab.isModified;
-
-    // 若该标签已关联磁盘文件且存在未保存改动，先自动原子落盘，确保文件状态与新窗口完全一致
-    if (tab.filePath && isModified) {
-      try {
-        await invoke("save_file_content", {
-          path: tab.filePath,
-          content: currentContent,
-        });
-        savedContent = currentContent;
-        isModified = false;
-        this.tabsManager?.updateTabSavedMetaById(
-          tab.id,
-          tab.filePath,
-          tab.title,
-          currentContent
-        );
-      } catch (e) {
-        console.warn("独立窗口打开前自动保存失败，将直接迁移内存草稿:", e);
-      }
-    }
-
+    const tabs = this.tabsManager;
+    if (!tabs || this.pendingTabSaves.has(tab.id)) return;
+    tabs.snapshotActiveTabState();
+    const originalDoc = tabs.getTabDocument(tab);
+    const path = tab.filePath;
     const transferId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const transferKey = `quilla_window_transfer_${transferId}`;
+    this.pendingTabSaves.add(tab.id);
     try {
       localStorage.setItem(
         transferKey,
         JSON.stringify({
-          filePath: tab.filePath,
+          filePath: path,
           title: tab.title,
-          content: currentContent,
-          savedContent,
-          isModified,
+          content: originalDoc.toString(),
+          savedContent: tab.savedContent,
+          isModified: tab.isModified,
           foldSnapshot: tab.foldSnapshot,
         })
       );
-    } catch {}
-
-    await this.createNewWindow(tab.filePath, transferId);
-    this.tabsManager?.detachTabAfterTransfer(tab.id);
+      if (!await this.createNewWindow(path, transferId)) return;
+      const deadline = Date.now() + 5000;
+      while (localStorage.getItem(transferKey + "::ack") !== "1" && Date.now() < deadline) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 80));
+      }
+      const accepted = localStorage.getItem(transferKey + "::ack") === "1";
+      if (accepted && tab.filePath === path && tabs.getTabDocument(tab) === originalDoc) {
+        tabs.detachTabAfterTransfer(tab.id);
+      } else {
+        showToast("未移除原标签页，避免丢失未保存的修改", "info");
+      }
+    } catch {
+      showToast("无法迁移标签页，原文档已保留", "error");
+    } finally {
+      this.pendingTabSaves.delete(tab.id);
+      try {
+        localStorage.removeItem(transferKey);
+        localStorage.removeItem(transferKey + "::ack");
+      } catch { /* original remains available */ }
+    }
   }
 
   private initSidebarResizer() {
@@ -1310,159 +1325,166 @@ class App {
     this.isClosingConfirmationOpen = true;
     try {
       this.tabsManager?.snapshotActiveTabState();
-      const allTabs = this.tabsManager?.getAllTabs() || [];
+      const allTabs = [...(this.tabsManager?.getAllTabs() ?? [])];
+      const discards = new Map<DocumentTab, ReturnType<TabsManager["getTabDocument"]>>();
       for (const tab of allTabs) {
         if (tab.isModified) {
           this.tabsManager?.activateTab(tab.id);
-          const choice = await this.confirmDiscardOrSave();
+          const choice = await this.confirmDiscardOrSave(tab, false);
           if (choice === "cancel") return;
+          if (choice === "discard" && this.tabsManager) {
+            discards.set(tab, this.tabsManager.getTabDocument(tab));
+          }
         }
       }
+      this.tabsManager?.snapshotActiveTabState();
+      if (this.tabsManager?.getAllTabs().some((tab) =>
+        tab.isModified && discards.get(tab) !== this.tabsManager!.getTabDocument(tab)
+      )) {
+        showToast("关闭过程中还有新修改，请检查后再关闭", "info");
+        return;
+      }
+      for (const tab of discards.keys()) clearRecoverySnapshot(tab.filePath, tab.id);
+      this.allowWindowUnload = true;
       await invoke("window_close");
     } catch (e) {
+      this.allowWindowUnload = false;
       console.error("关闭窗口失败:", e);
     } finally {
       this.isClosingConfirmationOpen = false;
     }
   }
 
-  private async confirmDiscardOrSave(): Promise<"save" | "discard" | "cancel"> {
-    if (!this.isModified) {
+  private async confirmDiscardOrSave(
+    activeTab = this.tabsManager?.getActiveTab(), clearOnDiscard = true
+  ): Promise<"save" | "discard" | "cancel"> {
+    if (!activeTab || !this.tabsManager) return "discard";
+    if (documentTextMatches(this.tabsManager.getTabDocument(activeTab).toString(), activeTab.savedContent)) {
       return "discard";
     }
-
-    const activeTab = this.tabsManager?.getActiveTab();
-    const fileName = this.currentFilePath
-      ? this.currentFilePath.split(/[\\/]/).pop()!
-      : activeTab?.title || "未命名.md";
+    const fileName = activeTab.title;
 
     const choice = await showSaveConfirmDialog({ fileName });
     if (choice === "save") {
-      const success = await this.saveFile();
+      const success = await this.saveFile(false, activeTab);
       return success ? "save" : "cancel";
     }
-    if (choice === "discard") {
-      clearRecoverySnapshot(this.currentFilePath);
+    if (choice === "discard" && clearOnDiscard) {
+      clearRecoverySnapshot(activeTab.filePath, activeTab.id);
     }
     return choice;
   }
 
-  public async saveFile(silent: boolean = false): Promise<boolean> {
-    // 若用户当前焦点位于分屏右侧副面板且副面板打开的是另一篇文档，优先保存副面板对应标签（含未命名文档另存为）
-    if (
-      !silent &&
-      this.tabsManager?.isSecondaryPaneFocused() &&
-      this.tabsManager.getSecondaryTab() &&
-      this.tabsManager.getSecondaryTab()?.id !== this.tabsManager.getActiveTab()?.id
-    ) {
-      const secTab = this.tabsManager.getSecondaryTab()!;
-      const secView = this.tabsManager.getSecondaryView();
-      if (secView) {
-        if (secTab.filePath) {
-          const secContent = secView.state.doc.toString();
-          try {
-            this.lastSelfSaveInfo = {
-              path: secTab.filePath.replace(/\\/g, "/").toLowerCase(),
-              timestamp: Date.now(),
-            };
-            await invoke("save_file_content", {
-              path: secTab.filePath,
-              content: secContent,
-            });
-            this.lastSelfSaveInfo.timestamp = Date.now();
-            this.tabsManager.updateTabSavedMetaById(
-              secTab.id,
-              secTab.filePath,
-              secTab.title,
-              secContent
-            );
-            clearRecoverySnapshot(secTab.filePath, secTab.id);
-            showToast(`已保存右侧分屏文档：${secTab.title}`, "success");
-            return true;
-          } catch (err) {
-            showToast(`保存分屏文件失败: ${err}`, "error");
-            return false;
-          }
-        } else {
-          this.tabsManager.activateTab(secTab.id);
-          return this.saveFileAs();
-        }
-      }
+  public async saveFile(silent: boolean = false, explicitTab?: DocumentTab): Promise<boolean> {
+    const tabs = this.tabsManager;
+    const tab = explicitTab ?? (silent ? tabs?.getActiveTab() : tabs?.getFocusedTab());
+    if (!tab || !tabs || this.pendingTabSaves.has(tab.id)) return false;
+    const path = tab.filePath;
+    if (!path) return silent ? false : this.saveFileAs(tab);
+    tabs.flushTabEdits(tab);
+    const expectedContent = tab.savedContent;
+    const content = preserveDocumentEol(tabs.getTabDocument(tab).toString(), expectedContent);
+    this.pendingTabSaves.add(tab.id);
+    const isActive = () => tabs.getActiveTab()?.id === tab.id;
+    if (isActive()) {
+      const status = document.getElementById("footer-save-status");
+      if (status) status.textContent = "保存中...";
     }
-
-    if (!this.currentFilePath) {
-      if (silent) return false;
-      return this.saveFileAs();
-    }
-    const content = this.editorView ? this.editorView.state.doc.toString() : this.savedContent;
-    if (content.includes("[Quilla 大文件安全保护：文件超过 10MB，已截断后续内容以保障流畅预览]")) {
-      if (!silent) {
-        showToast("当前为超 10MB 大文件截断预览模式，为防止数据丢失已阻止覆盖原文件，请使用「另存为」", "info");
-      }
-      return false;
-    }
-    const saveStatus = document.getElementById("footer-save-status");
-    if (saveStatus) saveStatus.textContent = "保存中...";
-
     try {
-      this.lastSelfSaveInfo = {
-        path: this.currentFilePath.replace(/\\/g, "/").toLowerCase(),
-        timestamp: Date.now(),
-      };
-      await invoke("save_file_content", {
-        path: this.currentFilePath,
-        content,
-      });
-      this.lastSelfSaveInfo.timestamp = Date.now();
-      this.savedContent = content;
-      this.isModified = false;
-      addRecentFile(this.currentFilePath);
-      localStorage.setItem("typora_last_file", this.currentFilePath);
-      clearRecoverySnapshot(this.currentFilePath, this.tabsManager?.getActiveTab()?.id);
-      const fileName = this.currentFilePath.split(/[\\/]/).pop() || "未命名.md";
-      this.tabsManager?.updateActiveTabSavedMeta(this.currentFilePath, fileName, content);
-      updateWindowTitle(fileName, false);
-      if (saveStatus) {
-        saveStatus.textContent = silent ? "已自动保存" : "已保存";
-        saveStatus.classList.remove("is-dirty");
-      }
-      quillaPluginRegistry.notifyDocumentSaved(this.currentFilePath, content);
-      if (document.getElementById("panel-search")?.classList.contains("active")) {
+      this.lastSelfSaveInfo = { path: pathKey(path), timestamp: Date.now() };
+      await invoke("save_file_content", { path, content, expectedContent });
+      this.lastSelfSaveInfo = { path: pathKey(path), timestamp: Date.now() };
+      // A rename/delete may have happened during the native write. Do not
+      // reassign the old path or alter the active tab's state in that case.
+      if (tab.filePath !== path || !tabs.getAllTabs().includes(tab)) return false;
+      const clean = this.finishTabSave(tab, path, content, silent);
+      quillaPluginRegistry.notifyDocumentSaved(path, content);
+      if (isActive() && document.getElementById("panel-search")?.classList.contains("active")) {
         this.refreshSidebarTags();
       }
-      return true;
+      return clean;
     } catch (err) {
       if (!silent) {
-        showToast(`保存文件失败: ${err}`, "error");
+        showToast(String(err).includes("QUILLA_FILE_CHANGED")
+          ? "磁盘文件已改变，已停止覆盖。请另存为新文件，再核对两份内容。"
+          : `保存文件失败: ${err}`, "error");
       }
-      if (saveStatus) saveStatus.textContent = "保存失败";
+      if (isActive()) {
+        const status = document.getElementById("footer-save-status");
+        if (status) status.textContent = "保存失败";
+      }
       return false;
+    } finally {
+      this.pendingTabSaves.delete(tab.id);
     }
   }
 
-  public async saveFileAs(): Promise<boolean> {
-    const activeTab = this.tabsManager?.getActiveTab();
-    const defaultName = this.currentFilePath
-      ? this.currentFilePath.split(/[\\/]/).pop()!
-      : activeTab?.title || "未命名.md";
+  private finishTabSave(
+    tab: DocumentTab, path: string, content: string, silent = false,
+    oldPath: string | null = path
+  ): boolean {
+    const tabs = this.tabsManager!;
+    const title = path.split(/[\\/]/).pop() || "未命名.md";
+    const currentContent = tabs.getTabDocument(tab).toString();
+    tabs.updateTabSavedMetaById(tab.id, path, title, content, !documentTextMatches(currentContent, content));
+    if (oldPath !== path) clearRecoverySnapshot(oldPath, tab.id);
+    if (tab.isModified) {
+      saveRecoverySnapshot(path, currentContent, title, undefined, tab.id);
+    } else {
+      clearRecoverySnapshot(path, tab.id);
+    }
+    addRecentFile(path);
+    if (tabs.getActiveTab()?.id === tab.id) {
+      this.currentFilePath = path;
+      this.savedContent = content;
+      this.isModified = tab.isModified;
+      localStorage.setItem("typora_last_file", path);
+      updateWindowTitle(title, tab.isModified);
+      const status = document.getElementById("footer-save-status");
+      if (status) {
+        status.textContent = tab.isModified ? "● 未保存" : silent ? "已自动保存" : "已保存";
+        status.classList.toggle("is-dirty", tab.isModified);
+      }
+    }
+    return !tab.isModified;
+  }
 
+  public async saveFileAs(explicitTab?: DocumentTab): Promise<boolean> {
+    const tabs = this.tabsManager;
+    const tab = explicitTab ?? tabs?.getFocusedTab();
+    if (!tab || !tabs || this.pendingTabSaves.has(tab.id)) return false;
+    const oldPath = tab.filePath;
+    const stillOpen = () => tab.filePath === oldPath && tabs.getAllTabs().includes(tab);
+    this.pendingTabSaves.add(tab.id);
     try {
-      const selectedPath: string | null = await invoke("select_save_file_path", {
-        defaultName,
+      const selectedPath = await invoke<string | null>("select_save_file_path", {
+        defaultName: tab.title || "未命名.md",
       });
-      if (!selectedPath || !selectedPath.trim()) {
+      if (!selectedPath || !stillOpen()) return false;
+      const targetPath = selectedPath;
+      if (oldPath && pathKey(oldPath) === pathKey(targetPath)) {
+        this.pendingTabSaves.delete(tab.id);
+        return await this.saveFile(false, tab);
+      }
+      tabs.flushTabEdits(tab);
+      const currentOwner = tabs.getAllTabs().find(
+        (other) => other !== tab && other.filePath && pathKey(other.filePath) === pathKey(targetPath)
+      );
+      if (currentOwner) {
+        showToast("目标文件已在另一个标签页打开，请改用其他文件名", "info");
         return false;
       }
-      const targetPath = selectedPath.trim();
-      let content = this.editorView ? this.editorView.state.doc.toString() : this.savedContent;
 
-      // 若原先是未保存文档且粘贴过临时目录图片 (quilla-unsaved)，自动迁移至新文档配置的 assets 目录 (含 customFolder 与 namingMode)
-      if (!this.currentFilePath && content.includes("quilla-unsaved")) {
+      const originalDoc = tabs.getTabDocument(tab);
+      let content = originalDoc.toString();
+      if (!oldPath && content.includes("quilla-unsaved")) {
         const tempImgRegex = /(!\[[^\]]*\]\()([^)\n]*quilla-unsaved[^)\n]*)(\))/g;
-        const matches = Array.from(content.matchAll(tempImgRegex));
         const prefs = getPreferences();
-        for (const m of matches) {
-          const oldTempPath = m[2];
+        let match: RegExpExecArray | null;
+        const assetPaths = new Map<string, string>();
+        while ((match = tempImgRegex.exec(content))) {
+          const oldTempPath = match[2];
+          if (assetPaths.has(oldTempPath)) continue;
           try {
             const newRelPath = await invoke<string>("copy_image_to_assets", {
               docPath: targetPath,
@@ -1471,77 +1493,48 @@ class App {
               customFolder: prefs.customImageFolder,
               namingMode: prefs.imageNamingMode,
             });
-            content = content.split(oldTempPath).join(newRelPath);
+            assetPaths.set(oldTempPath, newRelPath);
           } catch {
-            // ignore migration error for missing temp image
+            // Keep the initial path if the image migration fails.
           }
         }
-        if (this.editorView && content !== this.editorView.state.doc.toString()) {
-          this.editorView.dispatch({
-            changes: { from: 0, to: this.editorView.state.doc.length, insert: content },
-          });
-        }
+        content = content.replace(tempImgRegex, (_whole, prefix, oldTempPath, suffix) =>
+          `${prefix}${assetPaths.get(oldTempPath) ?? oldTempPath}${suffix}`
+        );
       }
 
-      this.lastSelfSaveInfo = {
-        path: targetPath.replace(/\\/g, "/").toLowerCase(),
-        timestamp: Date.now(),
-      };
-      await invoke("save_file_content", {
-        path: targetPath,
-        content,
-      });
-      this.lastSelfSaveInfo.timestamp = Date.now();
+      if (!stillOpen()) return false;
+      this.lastSelfSaveInfo = { path: pathKey(targetPath), timestamp: Date.now() };
+      const diskText = preserveDocumentEol(content, tab.savedContent);
+      await invoke("save_file_content", { path: targetPath, content: diskText });
+      this.lastSelfSaveInfo = { path: pathKey(targetPath), timestamp: Date.now() };
+      if (!stillOpen()) return false;
 
-      const oldPath = this.currentFilePath;
-      this.currentFilePath = targetPath;
-      this.savedContent = content;
-      this.isModified = false;
-      clearImageCache();
-      setActiveDocumentPath(targetPath);
-      if (this.editorView) {
-        setViewDocumentPath(this.editorView, targetPath);
+      // Only migrate in-editor image paths if the exact snapshot still lives
+      // in this tab. Never overwrite edits made while the picker/write ran.
+      if (content !== originalDoc.toString() && tabs.getTabDocument(tab) === originalDoc) {
+        tabs.replaceTabDocument(tab, content);
       }
-      addRecentFile(targetPath);
-      localStorage.setItem("typora_last_file", targetPath);
-      clearRecoverySnapshot(oldPath);
-      clearRecoverySnapshot(targetPath);
-
-      const fileName = targetPath.split(/[\\/]/).pop() || "未命名.md";
-      this.tabsManager?.updateActiveTabSavedMeta(targetPath, fileName, content);
-      updateWindowTitle(fileName, false);
-
-      const saveStatus = document.getElementById("footer-save-status");
-      if (saveStatus) {
-        saveStatus.textContent = "已保存";
-        saveStatus.classList.remove("is-dirty");
+      const clean = this.finishTabSave(tab, targetPath, diskText, false, oldPath);
+      if (tabs.getActiveTab()?.id === tab.id) {
+        clearImageCache();
+        setActiveDocumentPath(targetPath);
+        this.editorView?.dispatch({ effects: forceRefreshEffect.of(true) });
+        syncActiveTreeItem(document.getElementById("file-library-tree"), targetPath);
+        this.backlinksCtrl?.refresh();
+        this.refreshSidebarTags();
       }
 
-      if (this.editorView) {
-        this.editorView.dispatch({
-          effects: forceRefreshEffect.of(true),
-        });
+      if (this.currentWorkspaceRoot && isPathWithin(targetPath, this.currentWorkspaceRoot)) {
+        void this.loadWorkspace(this.currentWorkspaceRoot, true);
       }
-
-      if (
-        this.currentWorkspaceRoot &&
-        targetPath
-          .replace(/\\/g, "/")
-          .toLowerCase()
-          .startsWith(this.currentWorkspaceRoot.replace(/\\/g, "/").toLowerCase())
-      ) {
-        await this.loadWorkspace(this.currentWorkspaceRoot, true);
-      }
-      const treeContainer = document.getElementById("file-library-tree");
-      syncActiveTreeItem(treeContainer, targetPath);
-      this.backlinksCtrl?.refresh();
-      this.refreshSidebarTags();
-
-      showToast(`已保存至 ${fileName}`, "success");
-      return true;
+      showToast(clean ? `已保存至 ${tab.title}` : "已写入副本，之后的编辑仍未保存", clean ? "success" : "info");
+      return clean;
     } catch (err) {
       showToast(`另存为失败: ${err}`, "error");
       return false;
+    } finally {
+      this.pendingTabSaves.delete(tab.id);
     }
   }
 
@@ -1608,6 +1601,10 @@ class App {
   }
 
   private closeWorkspace() {
+    ++this.workspaceSequence;
+    ++this.searchSequence;
+    this.workspaceSwitchPending = false;
+    clearTimeout(this.workspaceRefreshTimer);
     this.currentWorkspaceRoot = null;
     this.workspaceFileCache = [];
     localStorage.removeItem("typora_last_workspace");
@@ -1628,8 +1625,8 @@ class App {
   private async promptOpenFile() {
     try {
       const selectedPath: string | null = await invoke("select_open_file_path");
-      if (selectedPath && selectedPath.trim()) {
-        await this.loadFile(selectedPath.trim());
+      if (selectedPath) {
+        await this.loadFile(selectedPath);
       }
     } catch (err) {
       showToast(`打开文件对话框失败: ${err}`, "error");
@@ -1862,7 +1859,7 @@ ${bodyHtml}
   }
 
   private handleContentChange(content: string, deltas?: TextDeltaPayload[]) {
-    const isDirty = content !== this.savedContent;
+    const isDirty = !documentTextMatches(content, this.savedContent);
     this.isModified = isDirty;
     const activeTab = this.tabsManager?.getActiveTab();
     const fileName = this.currentFilePath
@@ -1947,9 +1944,14 @@ ${bodyHtml}
     }
   }
 
-  private async loadWorkspace(folderPath: string, silent: boolean = false) {
+  private async loadWorkspace(folderPath: string, silent = false, treeOnly = false) {
+    if (treeOnly && this.workspaceSwitchPending) return;
+    const seq = ++this.workspaceSequence;
+    if (!treeOnly) this.workspaceSwitchPending = true;
     try {
-      const files: FileItem[] = await invoke("list_workspace_files", { root: folderPath });
+      const files: FileItem[] = await invoke("list_workspace_files", { root: folderPath, treeOnly });
+      if (seq !== this.workspaceSequence) return;
+      if (this.currentWorkspaceRoot !== folderPath) ++this.searchSequence;
       this.currentWorkspaceRoot = folderPath;
       localStorage.setItem("typora_last_workspace", folderPath);
       document.body.classList.add("has-workspace");
@@ -2001,18 +2003,21 @@ ${bodyHtml}
       this.backlinksCtrl?.refresh();
       this.refreshSidebarTags();
     } catch (e) {
+      if (seq !== this.workspaceSequence) return;
       console.error("加载工作区失败:", e);
       if (!silent) {
         this.closeWorkspace();
       }
+    } finally {
+      if (!treeOnly && seq === this.workspaceSequence) this.workspaceSwitchPending = false;
     }
   }
 
   private handleFileRenamed(oldPath: string, newPath: string) {
     this.tabsManager?.handleFileRenamed(oldPath, newPath);
     if (!this.currentFilePath) return;
-    const normCur = this.currentFilePath.replace(/\\/g, "/").toLowerCase();
-    const normOld = oldPath.replace(/\\/g, "/").toLowerCase();
+    const normCur = pathKey(this.currentFilePath);
+    const normOld = pathKey(oldPath);
     if (normCur === normOld) {
       this.currentFilePath = newPath;
       setActiveDocumentPath(newPath);
@@ -2038,8 +2043,8 @@ ${bodyHtml}
   private handleFileDeleted(deletedPath: string) {
     this.tabsManager?.handleFileDeleted(deletedPath);
     if (!this.currentFilePath) return;
-    const normCur = this.currentFilePath.replace(/\\/g, "/").toLowerCase();
-    const normDel = deletedPath.replace(/\\/g, "/").toLowerCase();
+    const normCur = pathKey(this.currentFilePath);
+    const normDel = pathKey(deletedPath);
     if (normCur === normDel || normCur.startsWith(normDel + "/")) {
       this.currentFilePath = null;
       setActiveDocumentPath(null);
@@ -2054,13 +2059,9 @@ ${bodyHtml}
 
   public async loadFile(filePath: string, silentOnError: boolean = false): Promise<boolean> {
     if (!filePath) return false;
-    const isWinEnv = typeof navigator !== "undefined" && /windows/i.test(navigator.userAgent);
-    const normPath = (p: string) => {
-      const s = p.replace(/\\/g, "/");
-      return isWinEnv ? s.toLowerCase() : s;
-    };
-    const normTarget = normPath(filePath);
-    const normCurrent = normPath(this.currentFilePath || "");
+    const seq = ++this.loadSequence;
+    const normTarget = pathKey(filePath);
+    const normCurrent = pathKey(this.currentFilePath || "");
     if (normTarget === normCurrent) {
       const treeContainer = document.getElementById("file-library-tree");
       syncActiveTreeItem(treeContainer, filePath);
@@ -2070,13 +2071,12 @@ ${bodyHtml}
     // 若该文件已在某个标签页中打开，直接激活该标签页，无需重复读取磁盘或打断其他未保存标签
     const existingTab = this.tabsManager
       ?.getAllTabs()
-      .find((t) => t.filePath && t.filePath.replace(/\\/g, "/").toLowerCase() === normTarget);
+      .find((t) => t.filePath && pathKey(t.filePath) === normTarget);
     if (existingTab && this.tabsManager) {
       this.tabsManager.activateTab(existingTab.id);
       return true;
     }
 
-    const seq = ++this.loadSequence;
     try {
       const content: string = await invoke("read_file_content", { path: filePath });
       if (seq !== this.loadSequence) {
@@ -2154,6 +2154,7 @@ ${bodyHtml}
     const resultsContainer = document.getElementById("workspace-search-results");
     const metaEl = document.getElementById("workspace-search-meta");
     if (!resultsContainer) return;
+    const seq = ++this.searchSequence;
 
     if (!keyword) {
       resultsContainer.innerHTML = "";
@@ -2164,15 +2165,21 @@ ${bodyHtml}
     resultsContainer.innerHTML = `<div class="search-status-hint">搜索中...</div>`;
     metaEl?.classList.add("hidden");
 
+    const workspaceRoot = this.currentWorkspaceRoot;
     try {
-      const matches: Array<{ file: string; line: number; text: string }> = await invoke(
+      const matches = await invoke<Array<{ file: string; line: number; text: string }>>(
         "search_workspace_content",
         { keyword, caseSensitive: this.searchCaseSensitive }
-      );
+      ).catch((error) => {
+        if (workspaceRoot) throw error;
+        return [];
+      });
+      if (seq !== this.searchSequence) return;
       resultsContainer.innerHTML = "";
       if (matches.length === 0) {
         // 若未打开工作区但在当前文档中有匹配，展示当前文档内匹配行（支持多分词与 #标签 组合匹配）
         const localDoc = this.editorView?.state.doc;
+        let localTotal = 0;
         const localHits: Array<{ line: number; text: string }> = [];
         if (localDoc) {
           const terms = (this.searchCaseSensitive ? keyword : keyword.toLowerCase())
@@ -2182,7 +2189,8 @@ ${bodyHtml}
             const lText = localDoc.line(i).text;
             const hay = this.searchCaseSensitive ? lText : lText.toLowerCase();
             if (terms.every((t) => hay.includes(t))) {
-              localHits.push({ line: i, text: lText.trim() });
+              localTotal++;
+              if (localHits.length < 500) localHits.push({ line: i, text: lText.trim() });
             }
           }
         }
@@ -2191,7 +2199,9 @@ ${bodyHtml}
           return;
         }
         if (metaEl) {
-          metaEl.textContent = `当前文档内共 ${localHits.length} 处匹配`;
+          metaEl.textContent = localTotal > localHits.length
+            ? `当前文档 ${localTotal} 处匹配，显示前 ${localHits.length} 处`
+            : `当前文档内共 ${localTotal} 处匹配`;
           metaEl.classList.remove("hidden");
         }
         localHits.forEach((h) => {
@@ -2202,7 +2212,7 @@ ${bodyHtml}
             <div class="search-result-text"><span class="search-result-line">L${h.line}</span> ${this.highlightKeywordHtml(h.text, keyword)}</div>
           `;
           item.addEventListener("click", () => {
-            if (this.editorView) {
+            if (this.editorView && this.editorView.state.doc === localDoc) {
               pulseSearchMatch(this.editorView, h.line, keyword.split(/\s+/)[0] || keyword);
             }
           });
@@ -2230,8 +2240,8 @@ ${bodyHtml}
           <div class="search-result-text"><span class="search-result-line">L${m.line}</span> ${this.highlightKeywordHtml(m.text, keyword)}</div>
         `;
         item.addEventListener("click", () => {
-          this.loadFile(m.file).then(() => {
-            if (this.editorView) {
+          this.loadFile(m.file).then((loaded) => {
+            if (loaded && this.editorView && this.currentFilePath && pathKey(this.currentFilePath) === pathKey(m.file)) {
               pulseSearchMatch(this.editorView, m.line, primaryTerm);
             }
           });
@@ -2239,7 +2249,8 @@ ${bodyHtml}
         resultsContainer.appendChild(item);
       });
     } catch {
-      resultsContainer.innerHTML = `<div class="search-status-hint">请先打开工作区文件夹</div>`;
+      if (seq !== this.searchSequence) return;
+      resultsContainer.innerHTML = `<div class="search-status-hint">搜索未完成，请重试</div>`;
     }
   }
 

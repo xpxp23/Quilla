@@ -1,5 +1,5 @@
 import katex from "katex";
-import mermaid from "mermaid";
+import { renderMermaidDiagram } from "./mermaid-renderer";
 import { parseWikiLinksInLine } from "./extensions/wiki-link";
 import { findValidSubOrSupClose } from "./inline-tokenizer";
 
@@ -1032,16 +1032,6 @@ export async function renderMarkdownDocumentToHtml(
 
   let headingCursor = 0;
 
-  try {
-    mermaid.initialize({
-      startOnLoad: false,
-      theme: ctx.isDarkTheme ? "dark" : "default",
-      securityLevel: "loose",
-    });
-  } catch {
-    // 非浏览器环境（如 Node 测试运行器）安全忽略
-  }
-
   const renderInline = async (raw: string): Promise<string> => {
     // 自动剥离行尾块引用锚点 ^block-id 并渲染为优雅微标
     const blockIdMatch = raw.match(/^(.*?)\s+(\^[a-zA-Z0-9_\-]+)\s*$/);
@@ -1163,7 +1153,10 @@ export async function renderMarkdownDocumentToHtml(
         if (lang === "mermaid") {
           try {
             const id = "mmd-exp-" + Math.random().toString(36).substring(2, 9);
-            const { svg } = await mermaid.render(id, rawCode.trim());
+            const { svg } = await renderMermaidDiagram(id, rawCode.trim(), {
+              theme: ctx.isDarkTheme ? "dark" : "default",
+              securityLevel: "loose",
+            });
             out.push(
               `<figure class="md-mermaid-card"><div class="mermaid-chart-box">${svg}</div></figure>`
             );

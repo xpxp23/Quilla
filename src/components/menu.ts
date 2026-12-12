@@ -1,3 +1,5 @@
+import { copyPlainText } from "../editor/clipboard";
+import { showToast } from "./save-dialog";
 import { buildSmartMarkdownLink } from "../editor/extensions/inline-boundary-guard";
 import { EditorView } from "@codemirror/view";
 import { undo, redo } from "@codemirror/commands";
@@ -109,8 +111,8 @@ export function initMenus(defaultView: EditorView, actions: MenuActions) {
       <div class="menu-item has-submenu" id="menu-recent-files">
         <div class="menu-item-left"><span class="m-icon">${SVG.clock}</span><span>打开最近文件</span></div>
         <span class="submenu-arrow">›</span>
-        <div class="ty-submenu" id="submenu-recent-container"></div>
       </div>
+      <div class="ty-submenu" id="submenu-recent-container" role="group" aria-label="最近文件"></div>
       <div class="menu-divider"></div>
       <div class="menu-item" data-action="save">
         <div class="menu-item-left"><span class="m-icon">${SVG.save}</span><span>保存</span></div>
@@ -123,8 +125,6 @@ export function initMenus(defaultView: EditorView, actions: MenuActions) {
       <div class="menu-item" data-action="time-machine">
         <div class="menu-item-left"><span class="m-icon">${SVG.history}</span><span>版本历史 / 时间机器...</span></div>
         <span class="shortcut">${mod}+Alt+H</span>
-      </div>
-        <span class="shortcut">${mod}+Alt+S</span>
       </div>
       <div class="menu-divider"></div>
       <div class="menu-item" data-action="copy-wechat">
@@ -158,10 +158,6 @@ export function initMenus(defaultView: EditorView, actions: MenuActions) {
         <div class="menu-item-left"><span class="m-icon">${SVG.graph}</span><span>双链知识图谱...</span></div>
         <span class="shortcut">${mod}+G</span>
       </div>
-        <span class="shortcut">${mod}+Alt+C</span>
-      </div>
-        <span class="shortcut">F5</span>
-      </div>
       <div class="menu-item" data-action="theme-studio">
         <div class="menu-item-left"><span class="m-icon">${SVG.palette}</span><span>主题与排版工作坊...</span></div>
         <span class="shortcut">${mod}+Shift+T</span>
@@ -183,71 +179,114 @@ export function initMenus(defaultView: EditorView, actions: MenuActions) {
   document.body.appendChild(menuContainer);
 
   const menuBtn = document.getElementById("w-menu-btn");
+  const recentMenuItem = menuContainer.querySelector<HTMLElement>("#menu-recent-files")!;
+  recentMenuItem.setAttribute("aria-controls", "submenu-recent-container");
+  menuContainer.setAttribute("role", "menu");
+  menuContainer.setAttribute("aria-label", "主菜单");
+  menuBtn?.setAttribute("aria-haspopup", "menu");
+  menuBtn?.setAttribute("aria-controls", menuContainer.id);
+  menuBtn?.setAttribute("aria-expanded", "false");
+  const hideMenu = () => {
+    if (menuContainer.classList.contains("hidden")) return;
+    menuContainer.classList.add("hidden");
+    menuBtn?.setAttribute("aria-expanded", "false");
+  };
+  const expandRecent = (open: boolean) => {
+    recentMenuItem.classList.toggle("open", open);
+    recentMenuItem.setAttribute("aria-expanded", String(open));
+  };
   menuBtn?.addEventListener("click", (e) => {
     e.stopPropagation();
-    menuContainer.classList.toggle("hidden");
-    if (!menuContainer.classList.contains("hidden")) {
-      const recentContainer = document.getElementById("submenu-recent-container");
-      if (recentContainer) {
-        const recentList = getRecentFiles();
-        if (recentList.length === 0) {
-          recentContainer.innerHTML = `<div style="padding: 8px 14px; font-size: 12px; color: var(--control-text-color); text-align: left;">暂无最近文件</div>`;
-        } else {
-          recentContainer.innerHTML =
-            recentList
-              .slice(0, 10)
-              .map(
-                (f) => `
-              <div class="menu-item recent-file-item" data-path="${encodeURIComponent(f.path)}" title="${escapeHtml(f.path)}">
-                <div class="menu-item-left">
-                  <span class="m-icon">${SVG.file}</span>
-                  <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width: 170px; text-align: left;">${escapeHtml(f.name)}</span>
-                </div>
+    if (!menuContainer.classList.contains("hidden")) return hideMenu();
+    contextMenu.classList.add("hidden");
+    menuContainer.classList.remove("hidden");
+    menuBtn.setAttribute("aria-expanded", "true");
+    expandRecent(false);
+    const recentContainer = document.getElementById("submenu-recent-container");
+    if (recentContainer) {
+      const recentList = getRecentFiles();
+      if (recentList.length === 0) {
+        recentContainer.innerHTML = `<div style="padding: 8px 14px; font-size: 12px; color: var(--control-text-color); text-align: left;">暂无最近文件</div>`;
+      } else {
+        recentContainer.innerHTML =
+          recentList
+            .slice(0, 10)
+            .map(
+              (f) => `
+            <div class="menu-item recent-file-item" data-path="${encodeURIComponent(f.path)}" title="${escapeHtml(f.path)}">
+              <div class="menu-item-left">
+                <span class="m-icon">${SVG.file}</span>
+                <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width: 170px; text-align: left;">${escapeHtml(f.name)}</span>
               </div>
-            `
-              )
-              .join("") +
-            `
-              <div class="menu-divider"></div>
-              <div class="menu-item" data-action="clear-recent" style="color: var(--control-text-color);">
-                <div class="menu-item-left">
-                  <span class="m-icon">${SVG.trash}</span>
-                  <span>清空最近记录</span>
-                </div>
+            </div>
+          `
+            )
+            .join("") +
+          `
+            <div class="menu-divider"></div>
+            <div class="menu-item" data-action="clear-recent" style="color: var(--control-text-color);">
+              <div class="menu-item-left">
+                <span class="m-icon">${SVG.trash}</span>
+                <span>清空最近记录</span>
               </div>
-            `;
-        }
+            </div>
+          `;
       }
     }
 
+    menuContainer.querySelectorAll<HTMLElement>(".menu-item").forEach(item => {
+      item.setAttribute("role", "menuitem");
+      item.tabIndex = -1;
+    });
     const rect = menuBtn.getBoundingClientRect();
     menuContainer.style.top = `${rect.bottom + 4}px`;
-    menuContainer.style.left = `${rect.left}px`;
+    menuContainer.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - menuContainer.offsetWidth - 8))}px`;
+    menuContainer.scrollTop = 0;
+    menuContainer.querySelector<HTMLElement>(".menu-item")?.focus();
   });
 
-  const recentMenuItem = document.getElementById("menu-recent-files");
-  const recentSubmenuContainer = document.getElementById("submenu-recent-container");
-  if (recentMenuItem && recentSubmenuContainer) {
-    const adjustSubmenu = () => {
-      const rect = recentMenuItem.getBoundingClientRect();
-      if (rect.right + 220 > window.innerWidth) {
-        recentSubmenuContainer.style.left = "auto";
-        recentSubmenuContainer.style.right = "100%";
-      } else {
-        recentSubmenuContainer.style.left = "100%";
-        recentSubmenuContainer.style.right = "auto";
-      }
-    };
-    recentMenuItem.addEventListener("mouseenter", adjustSubmenu);
-  }
+  menuContainer.addEventListener("keydown", (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    const target = document.activeElement as HTMLElement;
+    const items = Array.from(menuContainer.querySelectorAll<HTMLElement>(".menu-item"))
+      .filter(item => item.getClientRects().length);
+    const i = items.indexOf(target);
+    const n = items.length;
+    if (e.key === "ArrowDown") items[(i + 1) % n]?.focus();
+    else if (e.key === "ArrowUp") items[(i + n - 1) % n]?.focus();
+    else if (e.key === "Home") items[0]?.focus();
+    else if (e.key === "End") items[n - 1]?.focus();
+    else if (e.key === "ArrowRight" && target === recentMenuItem) {
+      expandRecent(true);
+      menuContainer.querySelector<HTMLElement>(".recent-file-item")?.focus();
+    } else if (e.key === "ArrowLeft") {
+      expandRecent(false);
+      recentMenuItem.focus();
+    } else if (e.key === "Enter" || e.key === " ") target.click();
+    else if (e.key === "Escape" || e.key === "Tab") {
+      hideMenu();
+      menuBtn?.focus();
+      if (e.key === "Tab") return;
+    } else {
+      if (e.ctrlKey || e.metaKey || e.key === "F1") hideMenu();
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+  });
 
   menuContainer.addEventListener("click", (e) => {
     const item = (e.target as HTMLElement).closest(".menu-item") as HTMLElement;
     if (!item) return;
 
-    if (item.classList.contains("has-submenu") && !item.classList.contains("recent-file-item")) {
+    if (item === recentMenuItem) {
+      e.stopPropagation();
+      expandRecent(!item.classList.contains("open"));
+      item.focus();
       return;
     }
+    hideMenu();
+    menuBtn?.focus();
 
     const action = item.dataset.action;
     const recentPath = item.dataset.path;
@@ -287,8 +326,6 @@ export function initMenus(defaultView: EditorView, actions: MenuActions) {
     } else if (action === "preferences") {
       openPreferencesModal();
     }
-
-    menuContainer.classList.add("hidden");
   });
 
   // 2. 自定义动态上下文敏感右键菜单
@@ -468,7 +505,9 @@ export function initMenus(defaultView: EditorView, actions: MenuActions) {
     }
 
     contextMenu.classList.remove("hidden");
-    const menuWidth = 242;
+    hideMenu();
+    contextMenu.scrollTop = 0;
+    const menuWidth = contextMenu.offsetWidth;
     const menuHeight = contextMenu.offsetHeight || 350;
     const posX = Math.max(8, Math.min(e.clientX, window.innerWidth - menuWidth - 8));
     const posY = Math.max(8, Math.min(e.clientY, window.innerHeight - menuHeight - 8));
@@ -476,7 +515,7 @@ export function initMenus(defaultView: EditorView, actions: MenuActions) {
     contextMenu.style.left = `${posX}px`;
   });
 
-  contextMenu.addEventListener("click", (e) => {
+  contextMenu.addEventListener("click", async (e) => {
     const view = getView();
     const turnBtn = (e.target as HTMLElement).closest(".block-turn-btn") as HTMLElement | null;
     if (turnBtn && turnBtn.dataset.turn) {
@@ -491,6 +530,15 @@ export function initMenus(defaultView: EditorView, actions: MenuActions) {
     const item = (e.target as HTMLElement).closest(".menu-item") as HTMLElement;
     if (!item) return;
     const act = item.dataset.action;
+    contextMenu.classList.add("hidden");
+    const { doc, selection } = view.state;
+    const unchanged = () => getView() === view && view.dom.isConnected &&
+      view.state.doc === doc && view.state.selection.eq(selection);
+    const copy = async (value: string) => {
+      const success = await copyPlainText(value);
+      if (!success) showToast(`无法写入剪贴板，请使用 ${mod}+C 复制。`, "error");
+      return success;
+    };
 
     if (act?.startsWith("tbl-") && currentContextTarget?.element) {
       const btnAct = act.replace("tbl-", "");
@@ -516,7 +564,7 @@ export function initMenus(defaultView: EditorView, actions: MenuActions) {
       else if (act === "img-align-center") align = "center";
       else if (act === "img-align-right") align = "right";
       else if (act === "img-copy-src") {
-        navigator.clipboard.writeText(src);
+        await copy(src);
       } else if (act === "img-delete") {
         view.dispatch({ changes: { from, to, insert: "" } });
       }
@@ -536,75 +584,42 @@ export function initMenus(defaultView: EditorView, actions: MenuActions) {
       if (href) handleOpenLink(href, actions.onOpenFileByPath, view);
     } else if (act === "link-copy" && currentContextTarget?.element) {
       const href = currentContextTarget.element.dataset.href;
-      if (href) navigator.clipboard.writeText(href);
+      if (href) await copy(href);
     } else if (act === "copy-wechat") {
       actions.onCopyWeChatHtml?.();
-    } else if (act === "cut") {
-      const { from, to } = view.state.selection.main;
-      if (from < to) {
-        const selected = view.state.sliceDoc(from, to);
-        navigator.clipboard.writeText(selected).catch(() => {});
+    } else if (act === "cut" || act === "copy") {
+      const { from, to } = selection.main;
+      if (from < to && await copy(view.state.sliceDoc(from, to)) && act === "cut") {
+        if (!unchanged()) return showToast("选区已变化，内容已复制，未剪切。");
         view.dispatch({ changes: { from, to, insert: "" } });
       }
-    } else if (act === "copy") {
-      const { from, to } = view.state.selection.main;
-      if (from < to) {
-        const selected = view.state.sliceDoc(from, to);
-        navigator.clipboard.writeText(selected).catch(() => {});
+    } else if (act === "paste" || act === "paste-plain") {
+      let text = "";
+      const clipboard = navigator.clipboard;
+      if (act === "paste" && clipboard?.read) {
+        try {
+          for (const item of await clipboard.read()) {
+            if (!item.types.includes("text/html")) continue;
+            const blob = await item.getType("text/html");
+            const md = htmlToMarkdown(await blob.text());
+            if (md?.trim()) { text = md; break; }
+          }
+        } catch {
+          // 旧版 WebKit 或宿主可能仅允许读取纯文本。
+        }
       }
-    } else if (act === "paste") {
-      if (navigator.clipboard.read) {
-        navigator.clipboard
-          .read()
-          .then(async (items) => {
-            for (const clipItem of items) {
-              if (clipItem.types.includes("text/html")) {
-                const blob = await clipItem.getType("text/html");
-                const html = await blob.text();
-                const md = htmlToMarkdown(html);
-                if (md && md.trim()) {
-                  const { from, to } = view.state.selection.main;
-                  view.dispatch({
-                    changes: { from, to, insert: md },
-                    selection: { anchor: from + md.length },
-                  });
-                  return;
-                }
-              }
-            }
-            const txt = await navigator.clipboard.readText();
-            const { from, to } = view.state.selection.main;
-            view.dispatch({
-              changes: { from, to, insert: txt },
-              selection: { anchor: from + txt.length },
-            });
-          })
-          .catch(() => {
-            navigator.clipboard.readText().then((txt) => {
-              const { from, to } = view.state.selection.main;
-              view.dispatch({
-                changes: { from, to, insert: txt },
-                selection: { anchor: from + txt.length },
-              });
-            });
-          });
-      } else {
-        navigator.clipboard.readText().then((txt) => {
-          const { from, to } = view.state.selection.main;
-          view.dispatch({
-            changes: { from, to, insert: txt },
-            selection: { anchor: from + txt.length },
-          });
-        });
+      if (!text) {
+        try {
+          text = await clipboard.readText();
+        } catch {
+          return showToast(`无法读取剪贴板，请使用 ${mod}+V 粘贴。`, "error");
+        }
       }
-    } else if (act === "paste-plain") {
-      navigator.clipboard.readText().then((txt) => {
-        const { from, to } = view.state.selection.main;
-        view.dispatch({
-          changes: { from, to, insert: txt },
-          selection: { anchor: from + txt.length },
-        });
-      });
+      if (!text) return;
+      if (!unchanged()) return showToast("选区已变化，请重新粘贴。");
+      const { from, to } = selection.main;
+      const insert = text.replace(/\r\n?/g, "\n");
+      view.dispatch({ changes: { from, to, insert }, selection: { anchor: from + insert.length } });
     } else if (act === "bold") {
       smartToggleFormat(view, "**");
     } else if (act === "italic") {
@@ -665,8 +680,14 @@ export function initMenus(defaultView: EditorView, actions: MenuActions) {
     contextMenu.classList.add("hidden");
   });
 
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !e.isComposing) {
+      contextMenu.classList.add("hidden");
+      hideMenu();
+    }
+  });
   window.addEventListener("click", () => {
-    menuContainer.classList.add("hidden");
+    hideMenu();
     contextMenu.classList.add("hidden");
   });
 }

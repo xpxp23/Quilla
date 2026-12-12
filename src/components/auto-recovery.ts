@@ -1,3 +1,5 @@
+import { documentTextMatches } from "../utils/document-text";
+import { pathKey } from "../utils/path-key";
 import { invoke } from "@tauri-apps/api/core";
 
 export interface RecoverySnapshot {
@@ -55,8 +57,8 @@ function initActiveSessionHeartbeat() {
   beat();
   const heartbeatTimer = window.setInterval(beat, 8000);
   window.addEventListener("focus", beat);
-  window.addEventListener("unload", () => window.clearInterval(heartbeatTimer));
-  window.addEventListener("beforeunload", () => {
+  window.addEventListener("unload", () => {
+    window.clearInterval(heartbeatTimer);
     try {
       const raw = localStorage.getItem(ACTIVE_SESSIONS_KEY);
       if (raw) {
@@ -79,7 +81,7 @@ export function isSessionAliveInOtherWindow(sessionId?: string): boolean {
     if (!raw) return false;
     const map: Record<string, number> = JSON.parse(raw);
     const lastSeen = map[sessionId];
-    return typeof lastSeen === "number" && Date.now() - lastSeen < 9000;
+    return typeof lastSeen === "number" && Date.now() - lastSeen < 12000;
   } catch {
     return false;
   }
@@ -114,7 +116,6 @@ function readSnapshotMap(): Record<string, RecoverySnapshot> {
           };
         }
       } catch {}
-      localStorage.removeItem(LEGACY_KEY);
     }
     return map;
   } catch {
@@ -150,7 +151,17 @@ interface PendingSnapshotItem {
   title: string;
 }
 
-let pendingPersistTimer: any = null;
+let pendingPersistTimer: ReturnType<typeof setTimeout> | null = null;
+let lastBatchStartedAt = 0;
+let diskOperations = Promise.resolve();
+
+function queueDiskOperation(operation: () => Promise<unknown>) {
+  diskOperations = diskOperations.then(operation).then(() => {}, () => {});
+}
+
+function draftBucketKey(filePath: string | null, tabId?: string): string {
+  return `${CURRENT_SESSION_ID}::${tabId ?? "tab"}::${filePath ? pathKey(filePath) : "untitled"}`;
+}
 const pendingSnapshots = new Map<string, PendingSnapshotItem>();
 const initializedRopeKeys = new Set<string>();
 
@@ -161,6 +172,7 @@ function flushPendingRecoverySnapshot() {
   }
   if (pendingSnapshots.size === 0) return;
 
+  lastBatchStartedAt = 0;
   const batch = Array.from(pendingSnapshots.values());
   pendingSnapshots.clear();
 
@@ -176,13 +188,13 @@ function flushPendingRecoverySnapshot() {
     };
     initializedRopeKeys.add(item.bucketKey);
 
-    invoke("sync_document_buffer", {
+    queueDiskOperation(() => invoke("sync_document_buffer", {
       content: item.content,
       fileId: item.bucketKey,
       filePath: item.filePath,
       title: item.title,
       persistDisk: true,
-    }).catch(() => {});
+    }));
   }
   writeSnapshotMap(map);
 }
@@ -208,21 +220,17 @@ export function saveRecoverySnapshot(
   deltas?: TextDeltaPayload[],
   tabId?: string
 ) {
-  const bucketKey = filePath
-    ? `file::${filePath.replace(/\\/g, "/").toLowerCase()}`
-    : tabId
-    ? `${CURRENT_SESSION_ID}::${tabId}`
-    : CURRENT_SESSION_ID;
+  const bucketKey = draftBucketKey(filePath, tabId);
 
   // 若携带增量字符区间变更且该 bucketKey 已在 Rust Ropey 中初始化，则按同一键名轻量更新内存 Rope
   if (deltas && deltas.length > 0 && initializedRopeKeys.has(bucketKey)) {
-    invoke("sync_document_buffer", {
+    queueDiskOperation(() => invoke("sync_document_buffer", {
       deltas,
       fileId: bucketKey,
       filePath,
       title,
       persistDisk: false,
-    }).catch(() => {});
+    }));
   }
 
   pendingSnapshots.set(bucketKey, {
@@ -235,42 +243,33 @@ export function saveRecoverySnapshot(
   if (pendingPersistTimer) {
     clearTimeout(pendingPersistTimer);
   }
-  pendingPersistTimer = setTimeout(() => {
-    flushPendingRecoverySnapshot();
-  }, 1500);
+  const now = Date.now();
+  if (!lastBatchStartedAt) lastBatchStartedAt = now;
+  pendingPersistTimer = setTimeout(
+    flushPendingRecoverySnapshot,
+    Math.max(0, Math.min(1500, 5000 - (now - lastBatchStartedAt)))
+  );
 }
 
 /**
  * 当当前窗口的文件正常保存或放弃更改时，仅清除当前文件/会话对应的快照
  */
 export function clearRecoverySnapshot(filePath?: string | null, tabId?: string) {
-  if (filePath) {
-    pendingSnapshots.delete(`file::${filePath.replace(/\\/g, "/").toLowerCase()}`);
-  }
-  if (tabId) {
-    pendingSnapshots.delete(`${CURRENT_SESSION_ID}::${tabId}`);
-  }
-  pendingSnapshots.delete(CURRENT_SESSION_ID);
+  const key = draftBucketKey(filePath ?? null, tabId);
+  pendingSnapshots.delete(key);
+  const reachedDisk = initializedRopeKeys.delete(key);
   if (pendingSnapshots.size === 0 && pendingPersistTimer) {
     clearTimeout(pendingPersistTimer);
     pendingPersistTimer = null;
+    lastBatchStartedAt = 0;
   }
-
+  if (!reachedDisk) return;
   const map = readSnapshotMap();
-  delete map[CURRENT_SESSION_ID];
-  delete map["legacy"];
-  invoke("clear_draft_snapshot", { fileId: CURRENT_SESSION_ID }).catch(() => {});
-  if (tabId) {
-    const tabKey = `${CURRENT_SESSION_ID}::${tabId}`;
-    delete map[tabKey];
-    invoke("clear_draft_snapshot", { fileId: tabKey }).catch(() => {});
+  if (Object.prototype.hasOwnProperty.call(map, key)) {
+    delete map[key];
+    writeSnapshotMap(map);
   }
-  if (filePath) {
-    const fileKey = `file::${filePath.replace(/\\/g, "/").toLowerCase()}`;
-    delete map[fileKey];
-    invoke("clear_draft_snapshot", { fileId: fileKey }).catch(() => {});
-  }
-  writeSnapshotMap(map);
+  queueDiskOperation(() => invoke("clear_draft_snapshot", { fileId: key }));
 }
 
 /**
@@ -288,11 +287,11 @@ export async function getAllRecoverySnapshotsAsync(): Promise<
     const diskRecords = await invoke<DiskDraftRecord[]>("load_draft_snapshots");
     if (Array.isArray(diskRecords)) {
       for (const rec of diskRecords) {
-        if (!rec || !rec.key || !rec.content) continue;
+        if (!rec || !rec.key || typeof rec.content !== "string") continue;
         const existing = map[rec.key];
         if (!existing || rec.timestamp >= existing.timestamp) {
           map[rec.key] = {
-            sessionId: existing?.sessionId || "disk-recovery",
+            sessionId: existing?.sessionId || (rec.key.startsWith("win-") ? rec.key.split("::")[0] : "disk-recovery"),
             filePath: rec.filePath ?? null,
             content: rec.content,
             timestamp: rec.timestamp,
@@ -306,7 +305,7 @@ export async function getAllRecoverySnapshotsAsync(): Promise<
   }
 
   const entries = Object.entries(map)
-    .filter(([, snap]) => Boolean(snap && snap.content && snap.content.trim()))
+    .filter(([, snap]) => Boolean(snap && (snap.filePath || snap.content)))
     .sort((a, b) => b[1].timestamp - a[1].timestamp);
 
   return entries.map(([key, snapshot]) => ({ key, snapshot }));
@@ -335,7 +334,7 @@ export async function getRecoverySnapshotAsync(): Promise<{
  * 2. 遍历全部候选快照，若排在前面的快照与磁盘文件内容一致则自动清理并继续检查下一条（修复单条目盲区）。
  */
 export async function checkAndPromptRecovery(
-  onRecover: (snapshot: RecoverySnapshot) => void,
+  onRecover: (snapshot: RecoverySnapshot) => void | Promise<void>,
   onDiscard?: () => void
 ) {
   const candidates = await getAllRecoverySnapshotsAsync();
@@ -344,6 +343,7 @@ export async function checkAndPromptRecovery(
   const removeSpecificKey = (targetKey: string) => {
     const map = readSnapshotMap();
     delete map[targetKey];
+    if (targetKey === "legacy") localStorage.removeItem(LEGACY_KEY);
     writeSnapshotMap(map);
     invoke("clear_draft_snapshot", { fileId: targetKey }).catch(() => {});
   };
@@ -370,7 +370,7 @@ export async function checkAndPromptRecovery(
         const diskContent = await invoke<string>("read_file_content", {
           path: snapshot.filePath,
         });
-        if (diskContent === snapshot.content) {
+        if (documentTextMatches(snapshot.content, diskContent)) {
           removeSpecificKey(key);
           continue;
         }
@@ -408,13 +408,23 @@ export async function checkAndPromptRecovery(
     </div>
   `;
 
-  banner.querySelector(".btn-restore")?.addEventListener("click", () => {
-    removeSpecificKey(key);
-    onRecover(snapshot);
-    banner.remove();
+  let restoring = false;
+  banner.querySelector(".btn-restore")?.addEventListener("click", async () => {
+    if (restoring) return;
+    restoring = true;
+    try {
+      await onRecover(snapshot);
+      flushPendingRecoverySnapshot();
+      await diskOperations;
+      removeSpecificKey(key);
+      banner.remove();
+    } finally {
+      restoring = false;
+    }
   });
 
   banner.querySelector(".btn-discard")?.addEventListener("click", () => {
+    if (restoring) return;
     removeSpecificKey(key);
     banner.remove();
     onDiscard?.();

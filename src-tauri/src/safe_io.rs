@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -36,14 +36,13 @@ pub struct SafeIO;
 impl SafeIO {
     /// 平台感知的路径归一化键：Windows 大小写不敏感，Linux/macOS 保留原始大小写防止哈希碰撞
     fn normalize_history_key(file_path: &str) -> String {
-        let unified = file_path.replace('\\', "/");
         #[cfg(target_os = "windows")]
         {
-            unified.to_lowercase()
+            file_path.replace('\\', "/").to_lowercase()
         }
         #[cfg(not(target_os = "windows"))]
         {
-            unified
+            file_path.to_owned()
         }
     }
 
@@ -58,7 +57,7 @@ impl SafeIO {
         let raw_path = path.as_ref();
         let target_buf: PathBuf = if let Ok(meta) = fs::symlink_metadata(raw_path) {
             if meta.file_type().is_symlink() {
-                fs::canonicalize(raw_path).unwrap_or_else(|_| raw_path.to_path_buf())
+                fs::canonicalize(raw_path)?
             } else {
                 raw_path.to_path_buf()
             }
@@ -67,58 +66,29 @@ impl SafeIO {
         };
 
         let path = target_buf.as_path();
-        let parent = path.parent().unwrap_or_else(|| Path::new("."));
-        if !parent.exists() {
-            fs::create_dir_all(parent)?;
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        fs::create_dir_all(parent)?;
+
+        // Fixed prefix prevents hitting NAME_MAX for long valid filenames.
+        let mut tmp = tempfile::Builder::new()
+            .prefix(".quilla-")
+            .suffix(".tmp")
+            .tempfile_in(parent)?;
+        tmp.write_all(content.as_bytes())?;
+        if let Ok(original) = fs::metadata(path) {
+            fs::set_permissions(tmp.path(), original.permissions())?;
+        }
+        if force_fsync {
+            tmp.as_file().sync_all()?;
         }
 
-        let file_name = path.file_name().unwrap_or_default().to_string_lossy();
-        let prefix_str = format!(".{}.", file_name);
-        let mut tmp_builder = tempfile::Builder::new();
-        tmp_builder
-            .prefix(&prefix_str)
-            .suffix(".quilla.tmp");
-
-        let named_tmp = match tmp_builder.tempfile_in(parent) {
-            Ok(mut tmp) => {
-                tmp.write_all(content.as_bytes())?;
-                if force_fsync {
-                    tmp.as_file().sync_all()?;
-                }
-                tmp
-            }
-            Err(_) => {
-                // 目录禁止创建临时文件时的安全降级
-                let mut direct = File::create(path)?;
-                direct.write_all(content.as_bytes())?;
-                if force_fsync {
-                    direct.sync_all()?;
-                }
-                return Ok(());
-            }
-        };
-
-        if path.exists() {
-            if let Ok(orig_meta) = fs::metadata(path) {
-                let _ = fs::set_permissions(named_tmp.path(), orig_meta.permissions());
-            }
-        }
-
-        match named_tmp.persist(path) {
-            Ok(_) => Ok(()),
-            Err(persist_err) => {
-                // Windows 隐藏/只读锁或跨卷场景回退：从已落盘的临时文件复制并清理
-                let tmp_file = persist_err.file;
-                if fs::copy(tmp_file.path(), path).is_err() {
-                    let mut direct = File::create(path)?;
-                    direct.write_all(content.as_bytes())?;
-                    if force_fsync {
-                        let _ = direct.sync_all();
-                    }
-                }
-                Ok(())
-            }
-        }
+        // A non-atomic fallback can truncate an existing file if a copy fails.
+        // Return the real error, leaving the previous file untouched instead.
+        tmp.persist(path).map_err(|err| err.error)?;
+        Ok(())
     }
 
     pub fn atomic_write<P: AsRef<Path>>(path: P, content: &str) -> io::Result<()> {
@@ -429,5 +399,45 @@ impl SafeIO {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod atomic_write_tests {
+    use super::*;
+
+    #[test]
+    fn replaces_a_document_with_a_long_valid_filename() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(format!("{}.md", "a".repeat(245)));
+        fs::write(&path, "previous").unwrap();
+        SafeIO::atomic_write(&path, "羽墨").unwrap();
+        assert_eq!(fs::read_to_string(path).unwrap(), "羽墨");
+    }
+
+    #[test]
+    fn a_failed_replace_preserves_the_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("directory.md");
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("keep.md"), "previous").unwrap();
+        assert!(SafeIO::atomic_write(&path, "not a directory").is_err());
+        assert_eq!(fs::read_to_string(path.join("keep.md")).unwrap(), "previous");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writing_through_a_symlink_preserves_it_and_target_permissions() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target.md");
+        fs::write(&target, "previous").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o640)).unwrap();
+        let link = dir.path().join("link.md");
+        symlink(&target, &link).unwrap();
+        SafeIO::atomic_write(&link, "current").unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "current");
+        assert_eq!(fs::metadata(target).unwrap().permissions().mode() & 0o777, 0o640);
     }
 }

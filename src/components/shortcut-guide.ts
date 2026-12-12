@@ -1,3 +1,4 @@
+import { activateDialog } from "./dialog-focus";
 /**
  * 优雅的 Typora 风格全量快捷键速查指南组件 (Shortcut Guide Modal)
  * 自动感知 macOS (⌘) 与 Windows/Linux (Ctrl) 平台修饰键
@@ -30,7 +31,6 @@ function getShortcutList(): ShortcutItem[] {
     { category: "常用操作", name: "另存为", keys: [mod, "Shift", "S"] },
     { category: "常用操作", name: "版本历史 / 时间机器", keys: [mod, "Alt", "H"], desc: "逐行版本对比与一键回滚" },
     { category: "常用操作", name: "双链知识图谱", keys: [mod, "G"], desc: "可视化局部/全局笔记关系网络" },
-    { category: "常用操作", name: "幻灯片演示模式 (激光笔/备注)", keys: ["F5"], desc: `或 ${mod}+Alt+P · 按 --- 切换全屏演讲` },
     { category: "常用操作", name: "主题与排版预设工作坊", keys: [mod, "Shift", "T"], desc: "字号缩放/段距/主题色/水印签名微调" },
     { category: "常用操作", name: "快速文件漫游", keys: [mod, "P"] },
     { category: "常用操作", name: "偏好设置中心", keys: [mod, ","] },
@@ -83,14 +83,19 @@ function getShortcutList(): ShortcutItem[] {
 }
 
 let guideModalEl: HTMLElement | null = null;
+let releaseGuide: (() => void) | null = null;
+function closeGuide() {
+  releaseGuide?.();
+  releaseGuide = null;
+}
 
 export function openShortcutGuide() {
   if (guideModalEl) {
-    guideModalEl.classList.remove("hidden");
+    if (releaseGuide) return;
     const input = guideModalEl.querySelector(".shortcut-search-input") as HTMLInputElement;
     if (input) {
       input.value = "";
-      input.focus();
+      releaseGuide = activateDialog(guideModalEl, input, closeGuide);
       filterShortcuts("");
     }
     return;
@@ -101,7 +106,7 @@ export function openShortcutGuide() {
   guideModalEl.id = "shortcut-guide-modal";
   guideModalEl.className = "ty-modal-overlay";
   guideModalEl.innerHTML = `
-    <div class="ty-modal-card">
+    <div class="ty-modal-card" role="dialog" aria-modal="true" aria-label="快捷键速查指南">
       <div class="ty-modal-header">
         <div class="modal-title">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2" ry="2"></rect><line x1="6" y1="8" x2="6.01" y2="8"></line><line x1="10" y1="8" x2="10.01" y2="8"></line><line x1="14" y1="8" x2="14.01" y2="8"></line><line x1="18" y1="8" x2="18.01" y2="8"></line><line x1="8" y1="16" x2="16" y2="16"></line></svg>
@@ -116,7 +121,7 @@ export function openShortcutGuide() {
           <circle cx="11" cy="11" r="8"></circle>
           <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
         </svg>
-        <input type="text" class="shortcut-search-input" placeholder="输入功能名称或快捷键搜索..." />
+        <input type="text" class="shortcut-search-input" aria-label="按功能或快捷键搜索" placeholder="输入功能名称或快捷键搜索..." />
       </div>
 
       <div class="shortcut-categories-container" id="shortcut-items-grid"></div>
@@ -134,16 +139,12 @@ export function openShortcutGuide() {
   const confirmBtn = guideModalEl.querySelector(".modal-confirm-btn");
   const searchInput = guideModalEl.querySelector(".shortcut-search-input") as HTMLInputElement;
 
-  const closeModal = () => {
-    guideModalEl?.classList.add("hidden");
-  };
-
-  closeBtn?.addEventListener("click", closeModal);
-  confirmBtn?.addEventListener("click", closeModal);
+  closeBtn?.addEventListener("click", closeGuide);
+  confirmBtn?.addEventListener("click", closeGuide);
 
   guideModalEl.addEventListener("click", (e) => {
     if (e.target === guideModalEl) {
-      closeModal();
+      closeGuide();
     }
   });
 
@@ -152,7 +153,7 @@ export function openShortcutGuide() {
   });
 
   renderShortcutGrid(getShortcutList());
-  searchInput?.focus();
+  releaseGuide = activateDialog(guideModalEl, searchInput, closeGuide);
 }
 
 function filterShortcuts(query: string) {
@@ -165,7 +166,7 @@ function filterShortcuts(query: string) {
     return (
       item.name.toLowerCase().includes(query) ||
       item.category.toLowerCase().includes(query) ||
-      item.keys.some((k) => k.toLowerCase().includes(query)) ||
+      item.keys.join("+").toLowerCase().includes(query.replace(/\s/g, "")) ||
       (item.desc && item.desc.toLowerCase().includes(query))
     );
   });
@@ -247,11 +248,7 @@ function renderShortcutGrid(items: ShortcutItem[]) {
 }
 
 window.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") {
-    if (guideModalEl && !guideModalEl.classList.contains("hidden")) {
-      guideModalEl.classList.add("hidden");
-    }
-  } else if (e.key === "F1") {
+  if (e.key === "F1" && !e.defaultPrevented && !e.isComposing && e.keyCode !== 229) {
     e.preventDefault();
     openShortcutGuide();
   }
