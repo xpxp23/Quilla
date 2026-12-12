@@ -7,7 +7,7 @@ let mermaidModule: Promise<typeof import("mermaid")> | undefined;
 
 export function renderMermaidDiagram(id: string, source: string, config: MermaidConfig) {
   const result = renderQueue.then(async () => {
-    mermaidModule ??= import("mermaid");
+    mermaidModule ??= import("../tauri-compat/mermaid-runtime").then(() => import("mermaid"));
     const { default: mermaid } = await mermaidModule;
     mermaid.initialize({ startOnLoad: false, ...config });
     return mermaid.render(id, source);
