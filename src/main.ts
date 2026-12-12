@@ -3,8 +3,6 @@ import { pathKey, isPathWithin } from "./utils/path-key";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import "katex/dist/katex.min.css";
-import katex from "katex";
-import mermaid from "mermaid";
 import {
   createEditor,
   createEditorStateForView,

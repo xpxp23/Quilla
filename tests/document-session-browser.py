@@ -133,6 +133,21 @@ def test_app(page):
     expect(page.locator("#footer-save-status")).to_have_text("● 未保存")
     expect(write).to_contain_text("split left")
 
+    diagrams = page.evaluate("""async () => {
+      const { renderMermaidDiagram } = await import('/src/editor/mermaid-renderer.ts');
+      const source = 'graph LR; A[Start] --> B[Finish]';
+      const [dark, light] = await Promise.all([
+        renderMermaidDiagram('test-dark', source, { theme: 'dark' }),
+        renderMermaidDiagram('test-light', source, { theme: 'default' }),
+      ]);
+      try { await renderMermaidDiagram('test-invalid', 'not a diagram', {}); } catch {}
+      const after = await renderMermaidDiagram('test-after-error', source, {});
+      return [dark.svg.includes('Finish'), light.svg.includes('Finish'),
+              dark.svg.includes('test-dark'), light.svg.includes('test-light'),
+              after.svg.includes('test-after-error')];
+    }""")
+    assert all(diagrams), diagrams
+
 
 if __name__ == "__main__":
     with sync_playwright() as playwright:

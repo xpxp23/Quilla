@@ -1,24 +1,12 @@
 import { isLineInsideFoldedSection, setHeadingFoldEffect } from "./live-preview";
 import { EditorState, RangeSetBuilder, StateField } from "@codemirror/state";
 import { EditorView, WidgetType, Decoration, DecorationSet } from "@codemirror/view";
-import mermaid from "mermaid";
+import { renderMermaidDiagram } from "../mermaid-renderer";
 import { forceRefreshEffect } from "./refresh-effect";
 import { centerElementInTypewriter } from "./typewriter-mode";
 import { getDocStructureFromState, MermaidBlock } from "./doc-structure";
 
 export type { MermaidBlock };
-
-// 初始化 Mermaid 图表配置
-mermaid.initialize({
-  startOnLoad: false,
-  theme: "default",
-  securityLevel: "loose",
-  flowchart: {
-    useMaxWidth: true,
-    htmlLabels: true,
-    curve: "basis",
-  },
-});
 
 export function findMermaidBlocks(state: EditorState): MermaidBlock[] {
   return getDocStructureFromState(state).mermaidBlocks;
@@ -188,50 +176,36 @@ class MermaidWidget extends WidgetType {
     } else {
       chartBox.innerHTML = `<div class="mermaid-loading">图表渲染中...</div>`;
       const id = "mmd-" + Math.random().toString(36).substring(2, 9);
-      try {
-        mermaid.initialize({
-          startOnLoad: false,
-          ...buildMermaidThemeConfig(),
-          securityLevel: "loose",
-          flowchart: {
-            useMaxWidth: true,
-            htmlLabels: true,
-            curve: "basis",
-          },
-        });
-        mermaid
-          .render(id, this.code.trim())
-          .then(({ svg }) => {
-            if (svgRenderCache.size >= 100) {
-              const oldestKey = svgRenderCache.keys().next().value;
-              if (oldestKey !== undefined) svgRenderCache.delete(oldestKey);
-            }
-            svgRenderCache.set(cacheKey, svg);
-            chartBox.innerHTML = svg;
-            view.requestMeasure();
-          })
-          .catch((err) => {
-            chartBox.innerHTML = `
-              <div class="mermaid-error">
-                <div class="err-title">流程图语法解析失败</div>
-                <pre class="err-detail"></pre>
-              </div>
-            `;
-            const detail = chartBox.querySelector(".err-detail");
-            if (detail) detail.textContent = err.message || String(err);
-            view.requestMeasure();
-          });
-      } catch (e: any) {
+      renderMermaidDiagram(id, this.code.trim(), {
+        ...buildMermaidThemeConfig(),
+        securityLevel: "loose",
+        flowchart: {
+          useMaxWidth: true,
+          htmlLabels: true,
+          curve: "basis",
+        },
+      }).then(({ svg }) => {
+        if (svgRenderCache.size >= 100) {
+          const oldestKey = svgRenderCache.keys().next().value;
+          if (oldestKey !== undefined) svgRenderCache.delete(oldestKey);
+        }
+        svgRenderCache.set(cacheKey, svg);
+        if (chartBox.isConnected) {
+          chartBox.innerHTML = svg;
+          view.requestMeasure();
+        }
+      }, (err) => {
+        if (!chartBox.isConnected) return;
         chartBox.innerHTML = `
           <div class="mermaid-error">
-            <div class="err-title">语法错误</div>
+            <div class="err-title">无法渲染流程图</div>
             <pre class="err-detail"></pre>
           </div>
         `;
         const detail = chartBox.querySelector(".err-detail");
-        if (detail) detail.textContent = e.message || String(e);
+        if (detail) detail.textContent = err instanceof Error ? err.message : String(err);
         view.requestMeasure();
-      }
+      });
     }
 
     if (this.isLivePreview) {
