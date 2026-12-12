@@ -2017,7 +2017,7 @@ fn quarantine_orphan_assets(root: &Path) -> Result<OrphanCleanupResult, String> 
         })
         .build();
 
-    let mut all_referenced = HashSet::new();
+    let mut scan_files = Vec::new();
     let mut candidates = Vec::new();
     const IMG_EXTS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico", "avif"];
     for entry in walker {
@@ -2027,10 +2027,11 @@ fn quarantine_orphan_assets(root: &Path) -> Result<OrphanCleanupResult, String> 
         }
         let path = entry.path();
         let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-        if matches!(extension.as_str(), "md" | "markdown" | "mdown" | "mkd" | "txt") {
-            let content = fs::read_to_string(path)
-                .map_err(|e| format!("无法读取 {}，未移动任何图片: {}", path.display(), e))?;
-            all_referenced.extend(extract_referenced_image_filenames(&content));
+        if matches!(
+            extension.as_str(),
+            "md" | "markdown" | "mdown" | "mkd" | "txt" | "html" | "htm" | "css" | "json" | "yaml" | "yml"
+        ) {
+            scan_files.push(path.to_owned());
         } else if IMG_EXTS.contains(&extension.as_str()) {
             let asset_parent = path.parent().and_then(Path::file_name)
                 .and_then(|part| part.to_str()).unwrap_or("").to_ascii_lowercase();
@@ -2039,10 +2040,21 @@ fn quarantine_orphan_assets(root: &Path) -> Result<OrphanCleanupResult, String> 
             }
         }
     }
-    candidates.retain(|path| {
-        let name = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
-        !all_referenced.contains(&name)
-    });
+    let mut candidates: Vec<(PathBuf, String)> = candidates
+        .into_iter()
+        .filter_map(|path| {
+            let name = path.file_name()?.to_str()?.to_lowercase();
+            Some((path, name))
+        })
+        .collect();
+    for path in scan_files {
+        if candidates.is_empty() { break; }
+        let content = fs::read_to_string(&path)
+            .map_err(|e| format!("无法读取 {}，未移动任何图片: {}", path.display(), e))?;
+        let text = urlencoding_decode(&content).to_lowercase();
+        let explicit = extract_referenced_image_filenames(&content);
+        candidates.retain(|(_, name)| !text.contains(name) && !explicit.contains(name));
+    }
     if candidates.is_empty() {
         return Ok(OrphanCleanupResult { removed_count: 0, quarantine_path: None, failed_count: 0 });
     }
@@ -2055,7 +2067,7 @@ fn quarantine_orphan_assets(root: &Path) -> Result<OrphanCleanupResult, String> 
         .map_err(|e| format!("无法创建隔离批次: {}", e))?.keep();
     let mut removed_count = 0;
     let mut failed_count = 0;
-    for source in candidates {
+    for (source, _) in candidates {
         let moved = source.strip_prefix(root).ok().and_then(|relative| {
             let to = destination.join(relative);
             fs::create_dir_all(to.parent()?).ok()?;
