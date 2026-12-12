@@ -1,3 +1,4 @@
+import { visitMatches, expandReplacement, buildReplaceAllChanges } from "./document-search";
 import { EditorView } from "@codemirror/view";
 import { setSearchMatchesEffect } from "../editor/extensions/search-highlighter";
 import { findTablesInDoc } from "../editor/extensions/table-editor";
@@ -15,21 +16,17 @@ function escapeRegExp(str: string): string {
 
 export function initFindReplace(defaultView: EditorView, getActiveView?: () => EditorView): FindReplaceController {
   const resolveView = () => (getActiveView ? getActiveView() : defaultView);
-  const view: EditorView = new Proxy(defaultView, {
-    get(_target, prop) {
-      const active = resolveView();
-      const val = (active as any)[prop];
-      return typeof val === "function" ? val.bind(active) : val;
-    },
-  });
+  let view = defaultView;
   const bar = document.createElement("div");
   bar.id = "ty-find-replace";
+  bar.setAttribute("role", "search");
+  bar.setAttribute("aria-label", "文档查找与替换");
   bar.className = "ty-find-replace-bar hidden";
   bar.innerHTML = `
     <div class="find-row">
       <div class="find-input-wrap">
-        <input type="text" id="find-input" class="find-input" placeholder="在文档中查找..." spellcheck="false" autocomplete="off" />
-        <span id="find-count" class="find-count">0/0</span>
+        <input type="text" id="find-input" aria-label="在文档中查找" class="find-input" placeholder="在文档中查找..." spellcheck="false" autocomplete="off" />
+        <span id="find-count" role="status" class="find-count">0/0</span>
       </div>
       <div class="find-actions">
         <button type="button" id="find-prev-btn" class="find-btn" title="上一个 (Shift+Enter)">
@@ -41,7 +38,7 @@ export function initFindReplace(defaultView: EditorView, getActiveView?: () => E
         <button type="button" id="find-case-btn" class="find-btn" title="区分大小写">Aa</button>
         <button type="button" id="find-word-btn" class="find-btn" title="全词匹配">W</button>
         <button type="button" id="find-regex-btn" class="find-btn" title="使用正则表达式 (支持 $1 捕获组替换)">.*</button>
-        <button type="button" id="find-toggle-replace" class="find-btn" title="展开/收起替换 (Ctrl+H)">
+        <button type="button" id="find-toggle-replace" aria-controls="replace-row" aria-expanded="false" class="find-btn" title="展开/收起替换 (Ctrl+H)">
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="17 1 21 5 17 9"></polyline><path d="M3 11V9a4 4 0 0 1 4-4h14"></path><polyline points="7 23 3 19 7 15"></polyline><path d="M21 13v2a4 4 0 0 1-4 4H3"></path></svg>
         </button>
         <button type="button" id="find-close-btn" class="find-btn close-btn" title="关闭 (Esc)">
@@ -50,7 +47,7 @@ export function initFindReplace(defaultView: EditorView, getActiveView?: () => E
       </div>
     </div>
     <div id="replace-row" class="replace-row hidden">
-      <input type="text" id="replace-input" class="replace-input" placeholder="替换为 (正则模式支持 $1, $2)..." spellcheck="false" autocomplete="off" />
+      <input type="text" id="replace-input" aria-label="替换为" class="replace-input" placeholder="替换为 (正则模式支持 $1, $2)..." spellcheck="false" autocomplete="off" />
       <div class="replace-actions">
         <button type="button" id="replace-btn" class="find-btn text-btn">替换</button>
         <button type="button" id="replace-all-btn" class="find-btn text-btn">全部替换</button>
@@ -76,7 +73,17 @@ export function initFindReplace(defaultView: EditorView, getActiveView?: () => E
   let isCaseSensitive = false;
   let isWholeWord = false;
   let isRegex = false;
-  let matches: Array<{ from: number; to: number }> = [];
+  // 仅为当前一页构建装饰；查找导航和全部替换不受高亮数量限制。
+  const HIGHLIGHT_PAGE = 500;
+  let positions: number[] = [];
+  let searchedDoc: EditorView["state"]["doc"] | null = null;
+  let searchedQuery = "";
+  let composing = false;
+  let findDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  for (const button of [caseBtn, wordBtn, regexBtn]) {
+    button.setAttribute("aria-pressed", "false");
+    button.setAttribute("aria-label", button.title);
+  }
   let activeRegex: RegExp | null = null;
   let currentIndex = -1;
 
@@ -88,7 +95,7 @@ export function initFindReplace(defaultView: EditorView, getActiveView?: () => E
 
   function highlightTableCellIfInsideTable(matchFrom: number) {
     clearTableSearchHighlights();
-    if (!activeRegex) return;
+    if (!activeRegex || !view.dom.querySelector("figure.table-figure")) return;
     const tables = findTablesInDoc(view.state);
     const hitTable = tables.find((t) => matchFrom >= t.from && matchFrom <= t.to);
     if (!hitTable) return;
@@ -108,231 +115,199 @@ export function initFindReplace(defaultView: EditorView, getActiveView?: () => E
         cell.classList.add("tbl-search-hit");
       }
     });
-    fig.scrollIntoView({ block: "center", behavior: "smooth" });
+    fig.scrollIntoView({ block: "center" });
   }
 
-  function performSearch(moveSelection: boolean = true) {
+  function cancelPending() {
+    if (findDebounceTimer !== null) clearTimeout(findDebounceTimer);
+    findDebounceTimer = null;
+  }
+
+  function clearHighlights() {
+    clearTableSearchHighlights();
+    if (view.dom.isConnected) view.dispatch({ effects: setSearchMatchesEffect.of(null) });
+  }
+
+  function performSearch(moveSelection = true) {
+    cancelPending();
+    const active = resolveView();
+    if (active !== view) {
+      clearHighlights();
+      view = active;
+    }
     const query = findInput.value;
-    matches = [];
+    searchedDoc = view.state.doc;
+    searchedQuery = query;
+    positions = [];
     activeRegex = null;
     currentIndex = -1;
     clearTableSearchHighlights();
     findInput.classList.remove("regex-error");
+    findInput.removeAttribute("aria-invalid");
 
-    if (!query) {
-      findCount.textContent = "0/0";
-      view.dispatch({
-        effects: [setSearchMatchesEffect.of(null)],
-      });
-      return;
-    }
-
-    const docText = view.state.doc.toString();
-
-    try {
-      const pattern = isRegex ? query : escapeRegExp(query);
-      const flags = isCaseSensitive ? "g" : "gi";
-      const re = new RegExp(pattern, flags);
-      activeRegex = re;
-      const isWordChar = (ch: string) => /[0-9a-zA-Z_\u4e00-\u9fa5]/.test(ch);
-      const MAX_MATCHES = 5000;
-      let m: RegExpExecArray | null;
-      while ((m = re.exec(docText)) !== null) {
-        if (m[0].length === 0) {
-          re.lastIndex++;
-          continue;
-        }
-        const from = m.index;
-        const to = m.index + m[0].length;
-        if (isWholeWord) {
-          const prevCh = from > 0 ? docText[from - 1] : "";
-          const nextCh = to < docText.length ? docText[to] : "";
-          if ((prevCh && isWordChar(prevCh)) || (nextCh && isWordChar(nextCh))) {
-            continue;
-          }
-        }
-        matches.push({ from, to });
-        if (matches.length >= MAX_MATCHES) break;
+    if (query) {
+      try {
+        activeRegex = new RegExp(isRegex ? query : escapeRegExp(query), isCaseSensitive ? "g" : "gi");
+      } catch {
+        findInput.classList.add("regex-error");
+        findInput.setAttribute("aria-invalid", "true");
+        findCount.textContent = "语法错误";
+        clearHighlights();
+        return;
       }
-    } catch {
-      findInput.classList.add("regex-error");
-      findCount.textContent = "语法错误";
-      view.dispatch({
-        effects: [setSearchMatchesEffect.of(null)],
+      const start = view.state.selection.main.from;
+      visitMatches(searchedDoc.toString(), activeRegex, isWholeWord, (m) => {
+        if (currentIndex === -1 && m.index >= start) currentIndex = positions.length / 2;
+        positions.push(m.index, m.index + m[0].length);
       });
-      return;
     }
-
-    if (matches.length > 0) {
-      const cursorPos = view.state.selection.main.head;
-      let closestIdx = matches.findIndex((m) => m.from >= cursorPos);
-      if (closestIdx === -1) closestIdx = 0;
-      currentIndex = closestIdx;
-      highlightMatch(currentIndex, moveSelection);
+    if (positions.length) {
+      highlightMatch(Math.max(0, currentIndex), moveSelection);
     } else {
       findCount.textContent = "0/0";
-      view.dispatch({
-        effects: [setSearchMatchesEffect.of(null)],
-      });
+      clearHighlights();
     }
   }
 
-  function highlightMatch(index: number, moveSelection: boolean = true) {
-    if (matches.length === 0 || index < 0 || index >= matches.length) {
-      findCount.textContent = "0/0";
-      view.dispatch({
-        effects: [setSearchMatchesEffect.of(null)],
-      });
-      return;
-    }
+  function highlightMatch(index: number, moveSelection = true) {
+    const total = positions.length / 2;
+    if (index < 0 || index >= total) return;
     currentIndex = index;
-    findCount.textContent = `${currentIndex + 1}/${matches.length}`;
-
-    const m = matches[currentIndex];
-    if (moveSelection) {
-      view.dispatch({
-        selection: { anchor: m.from, head: m.to },
-        scrollIntoView: true,
-        effects: [setSearchMatchesEffect.of({ matches, currentIndex })],
-      });
-      highlightTableCellIfInsideTable(m.from);
-    } else {
-      view.dispatch({
-        effects: [setSearchMatchesEffect.of({ matches, currentIndex })],
-      });
+    findCount.textContent = `${index + 1}/${total}`;
+    const offset = Math.floor(index / HIGHLIGHT_PAGE) * HIGHLIGHT_PAGE;
+    const matches = [];
+    for (let i = offset; i < Math.min(offset + HIGHLIGHT_PAGE, total); i++) {
+      matches.push({ from: positions[2 * i], to: positions[2 * i + 1] });
     }
-  }
-
-  function nextMatch() {
-    if (matches.length === 0) return;
-    const nextIdx = (currentIndex + 1) % matches.length;
-    highlightMatch(nextIdx, true);
-  }
-
-  function prevMatch() {
-    if (matches.length === 0) return;
-    const prevIdx = (currentIndex - 1 + matches.length) % matches.length;
-    highlightMatch(prevIdx, true);
-  }
-
-  function computeReplacementText(from: number, to: number, rawReplacement: string): string {
-    if (!isRegex || !activeRegex) {
-      return rawReplacement;
-    }
-    try {
-      const matchedStr = view.state.sliceDoc(from, to);
-      const singleRe = new RegExp(activeRegex.source, activeRegex.flags.replace("g", ""));
-      return matchedStr.replace(singleRe, rawReplacement);
-    } catch {
-      return rawReplacement;
-    }
-  }
-
-  function replaceCurrent() {
-    if (matches.length === 0 || currentIndex < 0) return;
-    const m = matches[currentIndex];
-    const rep = computeReplacementText(m.from, m.to, replaceInput.value);
+    const anchor = positions[2 * index];
     view.dispatch({
-      changes: { from: m.from, to: m.to, insert: rep },
-      selection: { anchor: m.from + rep.length },
-      effects: [forceRefreshEffect.of(true)],
+      selection: moveSelection ? { anchor, head: positions[2 * index + 1] } : undefined,
+      scrollIntoView: moveSelection,
+      effects: setSearchMatchesEffect.of({ matches, currentIndex: index - offset }),
     });
-    performSearch(true);
+    if (moveSelection) highlightTableCellIfInsideTable(anchor);
   }
 
-  function replaceAll() {
-    if (matches.length === 0) return;
-    const rawRep = replaceInput.value;
-    const changes = matches.map((m) => ({
-      from: m.from,
-      to: m.to,
-      insert: computeReplacementText(m.from, m.to, rawRep),
-    }));
-    view.dispatch({
-      changes,
-      effects: [forceRefreshEffect.of(true)],
-    });
-    performSearch(true);
+  function stale() {
+    return findDebounceTimer !== null || view !== resolveView() ||
+      searchedDoc !== view.state.doc || searchedQuery !== findInput.value;
   }
 
-  let findDebounceTimer: ReturnType<typeof setTimeout> | null = null;
-  findInput.addEventListener("input", () => {
-    if (findDebounceTimer) clearTimeout(findDebounceTimer);
-    findDebounceTimer = setTimeout(() => {
-      findDebounceTimer = null;
+  function navigate(delta: number) {
+    if (composing) return;
+    if (stale()) {
       performSearch(true);
-    }, 140);
-  });
+      if (delta > 0) return;
+    }
+    const total = positions.length / 2;
+    if (total) highlightMatch((currentIndex + delta + total) % total);
+  }
 
-  findInput.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
+  function replace(all: boolean) {
+    if (composing) return;
+    // 查询尚在防抖、文档刚修改、切换标签或左右分屏时，绝不能沿用旧偏移。
+    if (stale()) performSearch(false);
+    if (!activeRegex || currentIndex < 0 || view.state.readOnly) return;
+    const raw = replaceInput.value;
+    const text = view.state.doc.toString();
+    if (all) {
+      const changes = buildReplaceAllChanges(text, activeRegex, isWholeWord, raw, isRegex);
+      view.dispatch({ changes, effects: forceRefreshEffect.of(true), userEvent: "input.replace.all" });
+    } else {
+      const from = positions[2 * currentIndex];
+      const to = positions[2 * currentIndex + 1];
+      activeRegex.lastIndex = from;
+      const m = activeRegex.exec(text);
+      if (!m || m.index !== from || m[0].length !== to - from) return;
+      const insert = isRegex ? expandReplacement(m, raw) : raw;
+      view.dispatch({
+        changes: { from, to, insert },
+        selection: { anchor: from + insert.length },
+        effects: forceRefreshEffect.of(true),
+        userEvent: "input.replace",
+      });
+    }
+    performSearch(true);
+  }
+
+  function scheduleSearch() {
+    cancelPending();
+    if (composing || bar.classList.contains("hidden")) return;
+    findDebounceTimer = setTimeout(() => performSearch(true), 140);
+  }
+  findInput.addEventListener("input", scheduleSearch);
+  bar.addEventListener("compositionstart", () => {
+    composing = true;
+    cancelPending();
+  });
+  bar.addEventListener("compositionend", (event) => {
+    composing = false;
+    if (event.target === findInput) scheduleSearch();
+  });
+  bar.addEventListener("keydown", (e) => {
+    if (composing || e.isComposing || e.keyCode === 229) {
+      e.stopPropagation();
+      return;
+    }
+    if (e.key !== "Enter") return;
+    if (e.target === findInput) {
       e.preventDefault();
-      if (e.shiftKey) {
-        prevMatch();
-      } else {
-        nextMatch();
-      }
-    } else if (e.key === "Escape") {
-      controller.close();
+      navigate(e.shiftKey ? -1 : 1);
+    } else if (e.target === replaceInput) {
+      e.preventDefault();
+      replace(false);
     }
   });
-
-  replaceInput.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      replaceCurrent();
-    } else if (e.key === "Escape") {
-      controller.close();
-    }
-  });
-
-  prevBtn.addEventListener("click", prevMatch);
-  nextBtn.addEventListener("click", nextMatch);
+  prevBtn.addEventListener("click", () => navigate(-1));
+  nextBtn.addEventListener("click", () => navigate(1));
 
   caseBtn.addEventListener("click", () => {
     isCaseSensitive = !isCaseSensitive;
     caseBtn.classList.toggle("active", isCaseSensitive);
+    caseBtn.setAttribute("aria-pressed", String(isCaseSensitive));
     performSearch(true);
   });
 
   wordBtn.addEventListener("click", () => {
     isWholeWord = !isWholeWord;
     wordBtn.classList.toggle("active", isWholeWord);
+    wordBtn.setAttribute("aria-pressed", String(isWholeWord));
     performSearch(true);
   });
 
   regexBtn.addEventListener("click", () => {
     isRegex = !isRegex;
     regexBtn.classList.toggle("active", isRegex);
+    regexBtn.setAttribute("aria-pressed", String(isRegex));
     performSearch(true);
   });
 
   toggleReplaceBtn.addEventListener("click", () => {
-    replaceRow.classList.toggle("hidden");
+    const hidden = replaceRow.classList.toggle("hidden");
+    toggleReplaceBtn.setAttribute("aria-expanded", String(!hidden));
     if (!replaceRow.classList.contains("hidden")) {
       replaceInput.focus();
     }
   });
 
   closeBtn.addEventListener("click", () => controller.close());
-  replaceBtn.addEventListener("click", replaceCurrent);
-  replaceAllBtn.addEventListener("click", replaceAll);
+  replaceBtn.addEventListener("click", () => replace(false));
+  replaceAllBtn.addEventListener("click", () => replace(true));
 
   const controller: FindReplaceController = {
     open(replaceMode = false) {
       bar.classList.remove("hidden");
-      if (replaceMode) {
-        replaceRow.classList.remove("hidden");
-      }
+      replaceRow.classList.toggle("hidden", !replaceMode);
+      toggleReplaceBtn.setAttribute("aria-expanded", String(replaceMode));
 
       const activeView = resolveView();
       const sel = activeView.state.selection.main;
-      if (!sel.empty && sel.to - sel.from < 100) {
+      if (!bar.contains(document.activeElement) && !sel.empty && sel.to - sel.from < 100) {
         const text = activeView.state.sliceDoc(sel.from, sel.to).trim();
         if (text && !text.includes("\n")) {
           findInput.value = text;
         }
-      } else {
+      } else if (!bar.contains(document.activeElement)) {
         const domSel = window.getSelection()?.toString().trim() || "";
         if (domSel && domSel.length < 100 && !domSel.includes("\n")) {
           findInput.value = domSel;
@@ -351,20 +326,29 @@ export function initFindReplace(defaultView: EditorView, getActiveView?: () => E
     },
     close() {
       bar.classList.add("hidden");
-      clearTableSearchHighlights();
-      view.dispatch({
-        effects: [setSearchMatchesEffect.of(null)],
-      });
-      view.focus();
+      cancelPending();
+      composing = false;
+      positions = [];
+      searchedDoc = null;
+      activeRegex = null;
+      clearHighlights();
+      resolveView().focus();
     },
     notifyDocChanged() {
-      if (!bar.classList.contains("hidden") && findInput.value) {
+      if (!bar.classList.contains("hidden") && !composing && findDebounceTimer === null && stale()) {
         performSearch(false);
       }
     },
   };
 
+  window.addEventListener("focusin", () => {
+    if (resolveView() !== view && !bar.classList.contains("hidden")) {
+      // 避免在编辑器自身的 focus 更新中嵌套 dispatch。
+      void Promise.resolve().then(controller.notifyDocChanged);
+    }
+  });
   window.addEventListener("keydown", (e) => {
+    if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || composing) return;
     if (e.key === "Escape" && !bar.classList.contains("hidden")) {
       e.preventDefault();
       controller.close();

@@ -757,7 +757,7 @@ export function openPreferencesModal() {
       cleanupAssetsBtn.textContent = "正在整理…";
       result.textContent = "正在扫描文件…";
       const res = await invoke<{ removedCount: number; quarantinePath: string | null; failedCount: number }>(
-        "cleanup_orphan_assets", { currentFilePath: current.filePath }
+        "cleanup_orphan_assets", { currentFilePath: current.filePath, workspaceRoot: current.workspaceRoot }
       );
       const moved = res.removedCount ? `已隔离 ${res.removedCount} 张图片` : "没有移至隔离目录的图片";
       const failed = res.failedCount ? `，${res.failedCount} 张处理失败` : "";

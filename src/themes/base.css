@@ -2071,9 +2071,9 @@ body.show-code-line-numbers .cm-line.cm-code-block-line:not(.cm-frontmatter-line
   padding: 8px 12px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  min-width: 350px;
-  backdrop-filter: blur(10px);
+  width: 450px;
+  max-width: calc(100vw - 48px);
+  box-sizing: border-box;
   animation: slideDown 0.15s ease-out;
 }
 
@@ -2084,19 +2084,32 @@ body.show-code-line-numbers .cm-line.cm-code-block-line:not(.cm-frontmatter-line
 .find-row, .replace-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+}
+
+.replace-row {
+  margin-top: 7px;
+}
+
+.replace-row.hidden {
+  display: none;
+}
+
+.find-input-wrap, .replace-input {
+  flex: 1;
+  min-width: 0;
+  box-sizing: border-box;
 }
 
 .find-input-wrap {
-  position: relative;
-  flex: 1;
   display: flex;
   align-items: center;
 }
 
 .find-input, .replace-input {
+  min-width: 0;
   width: 100%;
-  padding: 5px 46px 5px 8px;
+  padding: 5px 8px;
+  box-sizing: border-box;
   font-size: 12.5px;
   border: 1px solid var(--border-color);
   border-radius: 5px;
@@ -2110,18 +2123,16 @@ body.show-code-line-numbers .cm-line.cm-code-block-line:not(.cm-frontmatter-line
   border-color: var(--danger-color) !important;
 }
 
-.replace-input {
-  padding-right: 8px;
-}
-
 .find-input:focus, .replace-input:focus {
   border-color: var(--primary-color);
   box-shadow: 0 0 0 2px var(--primary-bg-subtle);
 }
 
 .find-count {
-  position: absolute;
-  right: 8px;
+  margin-left: 6px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
   font-size: 11px;
   color: var(--control-text-color);
   pointer-events: none;
@@ -2129,11 +2140,19 @@ body.show-code-line-numbers .cm-line.cm-code-block-line:not(.cm-frontmatter-line
 
 .find-actions, .replace-actions {
   display: flex;
+  margin-left: 6px;
+  flex-shrink: 0;
   align-items: center;
-  gap: 3px;
+}
+
+.find-btn + .find-btn {
+  margin-left: 3px;
 }
 
 .find-btn {
+  white-space: nowrap;
+  min-width: 25px;
+  min-height: 26px;
   background: transparent;
   border: 1px solid transparent;
   border-radius: 4px;
