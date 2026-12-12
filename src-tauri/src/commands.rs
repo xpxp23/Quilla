@@ -26,7 +26,7 @@ fn normalize_buffer_path_key(raw: &str) -> String {
     }
 }
 
-/// 非阻塞异步文件对话框辅助（在 GTK 主线程调度而非阻塞 Tokio worker，并在最小化麒麟 V11 服务器环境提供 zenity/kdialog 回退）
+/// Linux 兼容对话框。原生回调未能交付结果时才尝试，取消不属于故障。
 #[cfg(target_os = "linux")]
 fn linux_cli_dialog_fallback(mode: &str, title: &str, default_name: Option<&str>) -> Option<PathBuf> {
     if Path::new("/usr/bin/zenity").exists() {
@@ -54,11 +54,57 @@ fn linux_cli_dialog_fallback(mode: &str, title: &str, default_name: Option<&str>
     None
 }
 
+// Ok(None) is a deliberate user cancellation, not a failed native dialog.
+fn receive_dialog(
+    rx: std::sync::mpsc::Receiver<Option<PathBuf>>,
+    fallback: impl FnOnce() -> Result<Option<PathBuf>, String>,
+) -> Result<Option<PathBuf>, String> {
+    match rx.recv() {
+        Ok(selection) => Ok(selection),
+        Err(_) => fallback(),
+    }
+}
+
+async fn wait_for_dialog(
+    rx: std::sync::mpsc::Receiver<Option<PathBuf>>,
+    _mode: &'static str,
+    _title: &'static str,
+    _default_name: Option<String>,
+) -> Result<Option<PathBuf>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        receive_dialog(rx, || {
+            #[cfg(target_os = "linux")]
+            if Path::new("/usr/bin/zenity").is_file() {
+                return Ok(linux_cli_dialog_fallback(_mode, _title, _default_name.as_deref()));
+            }
+            Err("文件选择窗口异常关闭，请重试".to_string())
+        })
+    })
+    .await
+    .map_err(|error| format!("无法接收文件选择结果: {error}"))?
+}
+
+#[cfg(test)]
+mod dialog_tests {
+    use super::*;
+
+    #[test]
+    fn cancel_never_reopens_picker_and_missing_callback_uses_fallback() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(None).unwrap();
+        assert_eq!(receive_dialog(rx, || panic!("cancel reopened the picker")), Ok(None));
+        let (tx, rx) = std::sync::mpsc::channel();
+        drop(tx);
+        let chosen = PathBuf::from("测试 文档.md");
+        assert_eq!(receive_dialog(rx, || Ok(Some(chosen.clone()))), Ok(Some(chosen)));
+    }
+}
+
 #[derive(Default)]
 pub struct AppState {
     pub current_workspace: Mutex<Option<String>>,
     pub window_workspaces: Mutex<HashMap<String, String>>,
-    pub initial_file: Mutex<Option<String>>,
+    pub initial_files: Mutex<Option<Vec<String>>>,
     pub is_new_window: Mutex<bool>,
     pub document_buffers: Mutex<HashMap<String, DocumentBuffer>>,
     pub workspace_watcher: WorkspaceWatcher,
@@ -820,20 +866,7 @@ pub async fn select_workspace_folder(
         .pick_folder(move |p| {
             let _ = tx.send(p);
         });
-    #[allow(unused_mut)]
-    let mut folder = tauri::async_runtime::spawn_blocking(move || rx.recv().ok().flatten())
-        .await
-        .ok()
-        .flatten();
-    #[cfg(target_os = "linux")]
-    if folder.is_none() {
-        folder = tauri::async_runtime::spawn_blocking(|| {
-            linux_cli_dialog_fallback("folder", "选择工作区文件夹", None)
-        })
-        .await
-        .ok()
-        .flatten();
-    }
+    let folder = wait_for_dialog(rx, "folder", "选择工作区文件夹", None).await?;
 
     if let Some(path) = folder {
         let path_str = path.to_string_lossy().to_string();
@@ -877,21 +910,7 @@ async fn run_nonblocking_save_dialog(
     dialog.save_file(move |p| {
         let _ = tx.send(p);
     });
-    #[allow(unused_mut)]
-    let mut file = tauri::async_runtime::spawn_blocking(move || rx.recv().ok().flatten())
-        .await
-        .ok()
-        .flatten();
-    #[cfg(target_os = "linux")]
-    if file.is_none() {
-        let fallback_name = default_name.clone();
-        file = tauri::async_runtime::spawn_blocking(move || {
-            linux_cli_dialog_fallback("save", title, fallback_name.as_deref())
-        })
-        .await
-        .ok()
-        .flatten();
-    }
+    let file = wait_for_dialog(rx, "save", title, default_name).await?;
     Ok(file.map(|p| p.to_string_lossy().to_string()))
 }
 
@@ -1156,20 +1175,7 @@ pub async fn select_open_file_path() -> Result<Option<String>, String> {
         .pick_file(move |p| {
             let _ = tx.send(p);
         });
-    #[allow(unused_mut)]
-    let mut file = tauri::async_runtime::spawn_blocking(move || rx.recv().ok().flatten())
-        .await
-        .ok()
-        .flatten();
-    #[cfg(target_os = "linux")]
-    if file.is_none() {
-        file = tauri::async_runtime::spawn_blocking(|| {
-            linux_cli_dialog_fallback("open", "打开 Markdown 文档", None)
-        })
-        .await
-        .ok()
-        .flatten();
-    }
+    let file = wait_for_dialog(rx, "open", "打开 Markdown 文档", None).await?;
     Ok(file.map(|p| p.to_string_lossy().to_string()))
 }
 
@@ -2804,9 +2810,15 @@ pub fn reveal_in_folder(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn get_cli_open_file(state: State<'_, AppState>) -> Result<Option<String>, String> {
-    let mut init = state.initial_file.lock().map_err(|_| "状态锁异常".to_string())?;
-    Ok(init.take())
+pub fn get_cli_open_files(
+    window: tauri::Window,
+    state: State<'_, AppState>,
+) -> Result<Vec<String>, String> {
+    if window.label() != "main" {
+        return Ok(Vec::new());
+    }
+    let mut init = state.initial_files.lock().map_err(|_| "状态锁异常".to_string())?;
+    Ok(init.take().unwrap_or_default())
 }
 
 #[tauri::command]

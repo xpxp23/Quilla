@@ -170,24 +170,28 @@ pub fn init_linux_kylin_environment(args: &[String]) {
 /// 解析命令行或 Linux `.desktop` (`%U` / `%F`) 传入的文件/目录参数，
 /// 自动剥离 `file://` 协议头并解码 `%XX` UTF-8 中文路径；同时支持打开尚未创建的新 `.md` 文件路径
 pub fn normalize_cli_path_arg(raw_arg: &str) -> Option<String> {
-    let trimmed = raw_arg.trim().trim_matches('"').trim_matches('\'');
-    if trimmed.is_empty() || trimmed.starts_with('-') {
+    // argv is already split by the OS. A plain path may literally contain %20,
+    // quotes or a leading space; only file URIs carry percent encoding.
+    if raw_arg.is_empty() || raw_arg.starts_with('-') {
         return None;
     }
-    let without_scheme = if let Some(rest) = trimmed.strip_prefix("file://localhost") {
-        rest
-    } else if let Some(rest) = trimmed.strip_prefix("file://") {
-        rest
-    } else {
-        trimmed
-    };
-    let mut decoded = commands::urlencoding_decode(without_scheme);
-    #[cfg(target_os = "windows")]
-    {
-        if decoded.starts_with('/') && decoded.as_bytes().get(2) == Some(&b':') {
-            decoded.remove(0);
+    let decoded = if let Some(uri) = raw_arg.strip_prefix("file://") {
+        let local = uri.strip_prefix("localhost/").map(|p| format!("/{p}"));
+        let path = local.as_deref().unwrap_or(uri);
+        if !path.starts_with('/') {
+            return None;
         }
-    }
+        let path = commands::urlencoding_decode(path);
+        #[cfg(target_os = "windows")]
+        let path = if path.starts_with('/') && path.as_bytes().get(2) == Some(&b':') {
+            path[1..].to_owned()
+        } else {
+            path
+        };
+        path
+    } else {
+        raw_arg.to_owned()
+    };
     let path = std::path::Path::new(&decoded);
     let resolved = if path.is_absolute() {
         path.to_path_buf()
@@ -213,16 +217,30 @@ pub fn normalize_cli_path_arg(raw_arg: &str) -> Option<String> {
 fn resolve_single_instance_socket_path() -> std::path::PathBuf {
     if let Ok(runtime_dir) = std::env::var("XDG_RUNTIME_DIR") {
         let dir = std::path::PathBuf::from(runtime_dir);
-        if dir.exists() {
+        if dir.is_absolute() && dir.is_dir() {
             return dir.join("quilla-single-instance.sock");
         }
     }
-    let user = std::env::var("USER").unwrap_or_else(|_| "user".to_string());
-    let safe_user: String = user
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
-        .collect();
-    std::env::temp_dir().join(format!("quilla-ipc-{}.sock", safe_user))
+    SafeIO::resolve_app_data_root().join("quilla-single-instance.sock")
+}
+
+fn dispatch_external_paths(app_handle: &tauri::AppHandle, paths: Vec<String>) {
+    if paths.is_empty() {
+        return;
+    }
+    // GTK can receive further launches before the webview has installed listeners.
+    // The initial read and appending new paths share a single lock.
+    let state = app_handle.state::<AppState>();
+    if let Ok(mut initial) = state.initial_files.lock() {
+        if let Some(pending) = initial.as_mut() {
+            pending.extend(paths);
+            return;
+        }
+    }
+    let target = app_handle.get_window("main").or_else(|| app_handle.windows().into_values().next());
+    if let Some(window) = target {
+        let _ = tauri::Manager::emit_to(app_handle, window.label(), "quilla-open-external-file", paths);
+    }
 }
 
 fn handle_single_instance_payload(app_handle: &tauri::AppHandle, buf: &str) {
@@ -231,19 +249,12 @@ fn handle_single_instance_payload(app_handle: &tauri::AppHandle, buf: &str) {
         let _ = win.show();
         let _ = win.set_focus();
     }
-    if let Ok(json) = serde_json::from_str::<serde_json::Value>(buf) {
-        if let Some(arr) = json.get("paths").and_then(|v| v.as_array()) {
-            for item in arr {
-                if let Some(path_str) = item.as_str() {
-                    if !path_str.trim().is_empty() {
-                        let _ = app_handle.emit(
-                            "quilla-open-external-file",
-                            path_str.trim().to_string(),
-                        );
-                    }
-                }
-            }
-        }
+    #[derive(serde::Deserialize)]
+    struct Request {
+        paths: Vec<String>,
+    }
+    if let Ok(request) = serde_json::from_str::<Request>(buf) {
+        dispatch_external_paths(app_handle, request.paths);
     }
 }
 
@@ -264,6 +275,9 @@ fn try_forward_to_existing_instance(cli_paths: &[String], is_new_window: bool) -
             .unwrap_or_default()
     })
     .to_string();
+    if payload.len() as u64 > MAX_SINGLE_INSTANCE_IPC_BYTES {
+        return false;
+    }
 
     #[cfg(target_os = "linux")]
     {
@@ -301,8 +315,24 @@ fn start_single_instance_ipc_server(app_handle: tauri::AppHandle) {
             use std::os::unix::fs::PermissionsExt;
             use std::os::unix::net::UnixListener;
             let sock_path = resolve_single_instance_socket_path();
-            let _ = std::fs::remove_file(&sock_path);
-            if let Ok(listener) = UnixListener::bind(&sock_path) {
+            let listener = match UnixListener::bind(&sock_path) {
+                Ok(listener) => Ok(listener),
+                Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+                    // Never unlink another live instance or a non-socket path.
+                    use std::os::unix::fs::FileTypeExt;
+                    let stale = std::fs::symlink_metadata(&sock_path)
+                        .map(|m| m.file_type().is_socket())
+                        .unwrap_or(false)
+                        && std::os::unix::net::UnixStream::connect(&sock_path)
+                            .is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionRefused);
+                    if !stale || std::fs::remove_file(&sock_path).is_err() {
+                        return;
+                    }
+                    UnixListener::bind(&sock_path)
+                }
+                Err(error) => Err(error),
+            };
+            if let Ok(listener) = listener {
                 let _ = std::fs::set_permissions(
                     &sock_path,
                     std::fs::Permissions::from_mode(0o600),
@@ -344,21 +374,10 @@ pub fn run() {
     let args: Vec<String> = std::env::args().collect();
     init_linux_kylin_environment(&args);
 
-    let mut initial_file = None;
-    let mut cli_paths: Vec<String> = Vec::new();
-    let mut is_new_window = false;
-    if args.len() > 1 {
-        for arg in &args[1..] {
-            if arg == "--new-window" {
-                is_new_window = true;
-            } else if arg == "--disable-gpu" || arg == "--safe-render" {
-                continue;
-            } else if let Some(resolved_str) = normalize_cli_path_arg(arg) {
-                cli_paths.push(resolved_str.clone());
-                initial_file = Some(resolved_str);
-            }
-        }
-    }
+    let is_new_window = args.iter().skip(1).any(|arg| {
+        matches!(arg.as_str(), "--new-window" | "--safe-render" | "--disable-gpu")
+    });
+    let cli_paths: Vec<String> = args.iter().skip(1).filter_map(|arg| normalize_cli_path_arg(arg)).collect();
 
     if try_forward_to_existing_instance(&cli_paths, is_new_window) {
         return;
@@ -367,7 +386,7 @@ pub fn run() {
     let app_state = AppState {
         current_workspace: Mutex::new(None),
         window_workspaces: Mutex::new(HashMap::new()),
-        initial_file: Mutex::new(initial_file),
+        initial_files: Mutex::new(Some(cli_paths)),
         is_new_window: Mutex::new(is_new_window),
         document_buffers: Mutex::new(HashMap::new()),
         workspace_watcher: watcher::WorkspaceWatcher::default(),
@@ -378,8 +397,11 @@ pub fn run() {
 
     let app = tauri::Builder::default()
         .manage(app_state)
-        .setup(|app| {
-            start_single_instance_ipc_server(app.handle().clone());
+        .setup(move |app| {
+            // A separate process must not take over the primary instance's endpoint.
+            if !is_new_window {
+                start_single_instance_ipc_server(app.handle().clone());
+            }
 
             // 仅监控明确的主题目录（开发环境 src/themes 或用户数据目录 themes/），
             // 严禁回退递归监控 current_dir()，彻底杜绝 Linux inotify 句柄耗尽。
@@ -466,7 +488,7 @@ pub fn run() {
             commands::select_save_image_path,
             commands::select_open_file_path,
             commands::create_new_window,
-            commands::get_cli_open_file,
+            commands::get_cli_open_files,
             commands::is_blank_new_window,
             commands::save_image_asset,
             commands::copy_image_to_assets,
@@ -505,16 +527,33 @@ pub fn run() {
                 if let Ok(path) = url.to_file_path() {
                     if path.exists() {
                         let path_str = path.to_string_lossy().to_string();
-                        if let Some(state) = app_handle.try_state::<AppState>() {
-                            if let Ok(mut init) = state.initial_file.lock() {
-                                *init = Some(path_str.clone());
-                            }
-                        }
-                        let _ = app_handle.emit("quilla-open-external-file", path_str);
+                        dispatch_external_paths(app_handle, vec![path_str]);
                     }
                 }
             }
         }
         let _ = (app_handle, event);
     });
+}
+
+#[cfg(test)]
+mod launch_tests {
+    use super::*;
+
+    #[test]
+    fn path_percent_is_literal_and_local_file_uri_is_decoded_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = dir.path().join("测试 %20.md");
+        std::fs::write(&name, "").unwrap();
+        let path = name.to_str().unwrap();
+        let uri_path = path.replace('\\', "/").replace('%', "%25").replace(' ', "%20");
+        let uri_path = if cfg!(windows) { format!("/{uri_path}") } else { uri_path };
+        assert_eq!(normalize_cli_path_arg(path).as_deref(), Some(path));
+        for prefix in ["file://", "file://localhost"] {
+            let actual = normalize_cli_path_arg(&format!("{prefix}{uri_path}")).unwrap();
+            assert_eq!(std::path::Path::new(&actual), name.as_path());
+        }
+        assert!(normalize_cli_path_arg("file://remote/path.md").is_none());
+        assert!(normalize_cli_path_arg("--new-window").is_none());
+    }
 }
