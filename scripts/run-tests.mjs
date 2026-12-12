@@ -322,7 +322,7 @@ console.log("=== Quilla (羽墨) v0.15.0 自动化回归与架构完整性验证
   assert.equal(
     searchRs.includes("pub inverted_tokens: HashMap<String, HashSet<String>>") &&
       searchRs.includes("pub fn search_workspace_indexed") &&
-      commandsRs.includes("state.workspace_index.search_workspace_indexed") &&
+      commandsRs.includes("index.search_workspace_indexed") &&
       bufferRs.includes("pub fn update_section_by_heading_or_block") &&
       commandsRs.includes("pub fn update_heading_section") &&
       libRs.includes("commands::update_heading_section") &&
