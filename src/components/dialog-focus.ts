@@ -25,7 +25,8 @@ export function activateDialog(overlay: HTMLElement, initial: HTMLElement, cance
   // 点击非交互区后，旧 WebKit 可能把焦点移到 body，恢复到框内以免误操作。
   const recoverFocus = (e: KeyboardEvent) => {
     if (e.target !== document.body || overlay.classList.contains("hidden")) return;
-    if (document.querySelectorAll(".ty-modal-overlay:not(.hidden), .ty-quick-open-overlay:not(.hidden)").length > 1) return;
+    const dialogs = document.querySelectorAll(".ty-modal-overlay:not(.hidden), .ty-quick-open-overlay:not(.hidden)");
+    if (dialogs[dialogs.length - 1] !== overlay) return;
     initial.focus();
     onKeyDown(e);
   };

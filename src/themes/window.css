@@ -2241,34 +2241,34 @@ body.focus-mode-active .cm-editor .cm-line.cm-focus-active-block,
 }
 
 /* ================= 二级子菜单 ================= */
-.ty-dropdown-menu {
-  overflow: visible !important;
-}
-
-.menu-item.has-submenu {
-  position: relative;
-}
-
-.ty-submenu {
-  display: none;
-  position: absolute;
-  left: 100%;
-  top: -4px;
-  min-width: 205px;
-  max-height: calc(100vh - 80px);
+/* 低分辨率/高缩放下，最近文件内联展开，菜单内滚动，不越过窗体。 */
+#app-hamburger-menu, #app-context-menu {
+  width: 300px;
+  min-width: 0;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 52px);
+  overflow-x: hidden;
   overflow-y: auto;
-  background-color: var(--surface-overlay);
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.18);
-  padding: 5px;
-  z-index: 10001;
+  overscroll-behavior: contain;
 }
-
-.menu-item.has-submenu:hover > .ty-submenu,
-.menu-item.has-submenu.open > .ty-submenu {
-  display: block;
+#app-context-menu { max-height: calc(100vh - 16px); }
+#app-hamburger-menu .menu-item-left,
+#app-context-menu .menu-item-left { gap: 0; min-width: 0; }
+#app-hamburger-menu .m-icon,
+#app-context-menu .m-icon { margin-right: 8px; }
+#app-hamburger-menu .menu-item:focus {
+  outline: 1px solid var(--primary-color);
+  outline-offset: -1px;
+  background: var(--item-hover-bg-color);
 }
+#submenu-recent-container {
+  display: none;
+  margin: 2px 0 4px 18px;
+  border-left: 1px solid var(--border-color);
+  padding-left: 4px;
+}
+#menu-recent-files.open + #submenu-recent-container { display: block; }
+#menu-recent-files.open .submenu-arrow { transform: rotate(90deg); padding: 0; }
 
 /* ================= Pointer Events 统一拖拽残影预览与带圆点锚点指示线 ================= */
 .ty-pointer-drag-ghost,
@@ -2703,10 +2703,20 @@ body.focus-mode-active .cm-editor .cm-line.cm-focus-active-block,
   height: 600px;
 }
 
+.graph-modal-card .ty-modal-header { flex-wrap: wrap; }
 .graph-toolbar-controls {
   display: flex;
   align-items: center;
-  gap: 8px;
+  max-width: 100%;
+}
+.graph-toolbar-controls > * + * { margin-left: 8px; }
+.graph-toolbar-controls .graph-filter-input { min-width: 60px; }
+.graph-scope-btn { white-space: nowrap; }
+@media (max-width: 720px) {
+  .graph-toolbar-controls { width: 100%; margin-top: 6px; }
+  .graph-toolbar-controls .graph-filter-input { flex: 1; }
+  .graph-modal-card .footer-tip { display: none; }
+  .graph-modal-card .ty-modal-footer { justify-content: flex-end; }
 }
 
 .graph-scope-Segment {
@@ -2827,9 +2837,11 @@ body.focus-mode-active .cm-editor .cm-line.cm-focus-active-block,
   position: absolute;
   left: 14px;
   bottom: 10px;
+  max-width: calc(100% - 28px);
+  box-sizing: border-box;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 14px;
   padding: 5px 12px;
   border-radius: 20px;
   background-color: var(--bg-color);
@@ -2840,6 +2852,7 @@ body.focus-mode-active .cm-editor .cm-line.cm-focus-active-block,
 }
 
 .graph-legend-item {
+  margin-right: 12px;
   display: inline-flex;
   align-items: center;
   gap: 5px;
