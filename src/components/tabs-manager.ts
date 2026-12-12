@@ -1,3 +1,4 @@
+import { copyPlainText } from "../editor/clipboard";
 import { documentTextMatches } from "../utils/document-text";
 import { pathKey } from "../utils/path-key";
 import { ChangeSet, EditorState, Transaction } from "@codemirror/state";
@@ -1186,16 +1187,12 @@ export class TabsManager {
       } else if (act === "open-new-window") {
         this.snapshotActiveTabState();
         await this.callbacks.onOpenInNewWindowRequest?.(tab);
-      } else if (act === "copy-name") {
-        navigator.clipboard
-          .writeText(tab.title)
-          .then(() => showToast("已复制文件名", "success"))
-          .catch(() => showToast("复制失败，请检查剪贴板权限", "error"));
-      } else if (act === "copy-path" && tab.filePath) {
-        navigator.clipboard
-          .writeText(tab.filePath)
-          .then(() => showToast("已复制文件完整路径", "success"))
-          .catch(() => showToast("复制失败，请检查剪贴板权限", "error"));
+      } else if (act === "copy-name" || (act === "copy-path" && tab.filePath)) {
+        const ok = await copyPlainText(act === "copy-name" ? tab.title : tab.filePath!);
+        showToast(
+          ok ? (act === "copy-name" ? "已复制文件名" : "已复制文件完整路径") : "复制失败，请检查剪贴板权限",
+          ok ? "success" : "error"
+        );
       } else if (act === "reveal-folder" && tab.filePath) {
         invoke("reveal_in_folder", { path: tab.filePath }).catch((err) => {
           showToast(`无法定位文件夹: ${err}`, "error");

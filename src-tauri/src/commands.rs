@@ -136,19 +136,10 @@ pub struct ImageBedConfig {
 }
 
 fn resolve_window_workspace(window: &tauri::Window, state: &AppState) -> Option<String> {
-    let win_root = state
-        .window_workspaces
+    state.window_workspaces
         .lock()
         .ok()
-        .and_then(|m| m.get(window.label()).cloned());
-    if win_root.is_some() {
-        return win_root;
-    }
-    state
-        .current_workspace
-        .lock()
-        .ok()
-        .and_then(|ws| ws.clone())
+        .and_then(|m| m.get(window.label()).cloned())
 }
 
 #[tauri::command]
@@ -1987,6 +1978,7 @@ pub fn delete_path(path: String, state: State<'_, AppState>) -> Result<(), Strin
 #[tauri::command]
 pub async fn cleanup_orphan_assets(
     current_file_path: Option<String>,
+    workspace_root: Option<String>,
     window: tauri::Window,
     state: State<'_, AppState>,
 ) -> Result<OrphanCleanupResult, String> {
@@ -1994,8 +1986,11 @@ pub async fn cleanup_orphan_assets(
         .as_deref()
         .and_then(|p| Path::new(p).parent())
         .map(|p| p.to_string_lossy().to_string());
-    let root_str = resolve_window_workspace(&window, &state)
-        .or(inferred_root)
+    let current_root = resolve_window_workspace(&window, &state);
+    if current_root != workspace_root {
+        return Err("工作区已变化，未移动任何图片，请重新确认".into());
+    }
+    let root_str = current_root.or(inferred_root)
         .ok_or_else(|| "请先打开工作区或保存当前文档后再扫描图片".to_string())?;
     let root = fs::canonicalize(root_str).map_err(|e| format!("无法读取目标目录: {}", e))?;
     tauri::async_runtime::spawn_blocking(move || quarantine_orphan_assets(&root))

@@ -38,6 +38,7 @@ import { initQuickOpen, addRecentFile } from "./components/quick-open";
 import { initStatsPopover } from "./components/stats-popover";
 import {
   getPreferences,
+  setAssetCleanupContext,
   applyPreferencesToDOM,
   onPreferencesChange,
   openPreferencesModal,
@@ -391,6 +392,16 @@ class App {
       });
     }
 
+    setAssetCleanupContext(() => {
+      const tabs = this.tabsManager;
+      tabs?.snapshotActiveTabState();
+      return {
+        workspaceRoot: this.currentWorkspaceRoot,
+        filePath: this.currentFilePath,
+        hasDirtyTabs: this.pendingTabSaves.size > 0 ||
+          (tabs?.getAllTabs().some((tab) => tab.isModified) ?? this.isModified),
+      };
+    });
     this.findReplaceCtrl = initFindReplace(this.editorView, () => this.tabsManager?.getFocusedView() || this.editorView!);
 
     const quickOpen = initQuickOpen({
