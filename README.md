@@ -1,6 +1,6 @@
-# Quilla (羽墨) v0.14.0 🖋️
+# Quilla (羽墨) v0.15.0 🖋️
 
-> **轻巧灵动，落墨成章** —— 基于 Rust + Tauri v2 + CodeMirror 6 Lezer AST 打造的高性能现代化所见即所得（WYSIWYG）Markdown 编辑器与本地双链知识库工作台。
+> **轻巧灵动，落墨成章** —— 基于 Rust + Tauri v1.8 + CodeMirror 6 Lezer AST 打造的高性能现代化所见即所得（WYSIWYG）Markdown 编辑器与本地双链知识库工作台。
 
 ---
 
@@ -8,7 +8,7 @@
 
 **Quilla（羽墨）** 是一款追求极致书写沉浸感、毫秒级冷启动与本地知识网络连接的现代 Markdown 桌面编辑器。
 
-**Quilla v0.14.0** 选用 **Rust** 作为底层系统核心（基于 `ropey` $O(\log N)$ UTF-16 精准增量文本绳与 `rayon` 多线程检索引擎），依托 **Tauri v2** 轻量级系统 WebView 架构，并在前端全面接入 **CodeMirror 6 原生 Lezer 增量语法树（`syntaxTree(state)`）** 与 **真实 DOM 几何 + Pointer Events 统一交互引擎**，完整实现了 **块手柄与右键批量命令菜单（Turn Into / 克隆 / 移动）**、**思源笔记式大纲多选与带子标题一键点选转换**、**顶部多文档标签右键管理**、**多语言代码块智能格式化与超长代码折叠**、**`![[文档#标题]]` 块级嵌入引用**、**YAML 属性原位编辑卡片**、**交互式双链知识图谱 (`Ctrl+G`)**、**本地时间机器版本历史 (`Ctrl+Alt+H`)** 以及 **深度兼容的 Word (`.doc`) / 社交长图海报 (`.png`) / 微信公众号富文本发布套件**。
+**Quilla v0.15.0** 选用 **Rust** 作为底层系统核心（基于 `ropey` $O(\log N)$ UTF-16 精准增量文本绳与 `rayon` 多线程检索引擎），依托 **Tauri v1.8** 轻量级系统 WebView 架构，并在前端全面接入 **CodeMirror 6 原生 Lezer 增量语法树（`syntaxTree(state)`）** 与 **真实 DOM 几何 + Pointer Events 统一交互引擎**，完整实现了 **块手柄与右键批量命令菜单（Turn Into / 克隆 / 移动）**、**思源笔记式大纲多选与带子标题一键点选转换**、**顶部多文档标签右键管理**、**多语言代码块智能格式化与超长代码折叠**、**`![[文档#标题]]` 块级嵌入引用**、**YAML 属性原位编辑卡片**、**交互式双链知识图谱 (`Ctrl+G`)**、**本地时间机器版本历史 (`Ctrl+Alt+H`)** 以及 **深度兼容的 Word (`.doc`) / 社交长图海报 (`.png`) / 微信公众号富文本发布套件**。
 
 ---
 
@@ -46,32 +46,35 @@
 
 ---
 
-## 🐧 银河麒麟桌面系统 V10 & 海光 C86 3350 (Linux x86_64) 编译与安装指南
+## 🐧 银河麒麟桌面 V10 SP1：构建、安装与验收
 
-**Quilla v0.14.0** 已针对 **银河麒麟桌面操作系统 V10 (SP1/SP2/SP3 · UKUI / 牡丹文件管理器 Peony)** 与 **海光 3350 (`Hygon C86 3350`, 8核16线程 `x86_64`)** 进行了全链路深度适配：
+**先核对机器，再选择包。** 执行 `uname -m`、`getconf GNU_LIBC_VERSION` 和 `dpkg-query -W libwebkit2gtk-4.0-37 libsoup2.4-1`。本项目使用 [Tauri v1 的 Linux 依赖](https://v1.tauri.app/v1/guides/getting-started/prerequisites/)，目标基线为 glibc 2.31、GTK 3、WebKitGTK 4.0（以 2.38.6 为参照）及 libsoup 2.4。不要通过改系统库、伪造 4.0/4.1 软链接或升级整机 glibc 解决不匹配。
 
-### 1. 核心适配特性
-- **海光 C86 3350 硬件指令集与多核加速**：`.cargo/config.toml` 默认开启 `SSE4.2 / AVX / AVX2 / FMA / BMI1 / BMI2 / LZCNT / POPCNT / AES` 向量化加速，并根据海光 3350 逻辑核心数自动初始化 `rayon` 全文倒排索引工作线程池。
-- **原生 `glibc 2.31` + `libwebkit2gtk-4.0-37` + `libsoup-2.4-1` 架构 (Tauri v1.8)**：彻底解决银河麒麟 V10 SP1 (`0kylin9.1k22.0`) 缺失 `GLIBC_2.34`、`libwebkit2gtk-4.1.so.0` (`webkit_uri_scheme_request_get_http_body`) 与 `libsoup-3.0.so.0` 的问题。CI 与构建脚本在 `ubuntu:20.04` (Focal) 基线容器内原生编译并由 `scripts/verify-kylin-abi.sh` 强制执行 ABI 门禁校验。
-- **国产显卡/驱动防白屏守卫**：启动时自动注入 `WEBKIT_DISABLE_DMABUF_RENDERER=1`（检测到景嘉微 `jmgpu` 或传入 `--safe-render` 时自动附加 `WEBKIT_DISABLE_COMPOSITING_MODE=1`），并在 Wayland 会话下自适应切换 `GDK_BACKEND=x11,wayland`。
-- **UKUI 无边框窗口拖拽与八向边缘缩放**：内置原生 `window_start_dragging` 与八向边缘拖拽缩放热区 (`window_start_resize_dragging`)，解决 Linux WebKitGTK 不支持 `-webkit-app-region: drag` 及无边框窗口无法拉伸边缘的问题。
-- **牡丹文件管理器 (Peony) 深度集成**：支持在 Peony 中高亮定位文件 (`peony --show-items`)、右键菜单「用 Quilla (羽墨) 打开」、拖拽文件 (`text/uri-list`) 与双击中文路径 `.md` 单实例秒开。
-- **信创浏览器矢量 PDF 导出**：自动探测奇安信可信浏览器 (`qaxbrowser-safe-stable`)、360安全浏览器信创版 (`browser360-cn-stable`)、麒麟浏览器 (`kylin-browser`)、红莲花浏览器 (`htbrowser`) 与 Chromium/Chrome，并自动兼容旧内核 `--headless` 回退。
+- x86_64 对应 amd64，AArch64 对应 arm64。脚本从 ELF 识别架构，不会把 ARM 包标成 amd64。CI 仅构建 x86_64，其他平台需用对应的原生环境构建、测试。
+- [麒麟官方白皮书](https://www.kylinos.cn/upload/1/kycms/20250617/1934877937389113344.pdf#page=22)列出部分平台的 glibc 为 2.28。该类设备（含部分龙芯机型）不属于这个 2.31 包的适用范围。V11 包也不能代替 V10 SP1 包。
+- 不再强制 AVX2、FMA、BMI 等指令；不要用本机 CPU 特化选项编译通用分发包。ABI 报告不包含真机图形、输入法或所有传递库验证。
 
-### 2. 在银河麒麟 (海光 3350) 本机一键编译与打包
+### 构建
+
+使用 Node.js 22、pnpm 9.15.9 和稳定版 Rust。以下命令在仓库根目录运行：
+
 ```bash
-# 第一步：一键安装银河麒麟 V10 编译与运行依赖（自动适配 webkit2gtk 4.1 或 4.0）
+# 若在麒麟本机编译且缺开发库，先检查此脚本及系统软件源，再按需执行。
 bash scripts/install-kylin-deps.sh
 
-# 第二步：一键编译前端、Rust 核心并生成银河麒麟专用 .deb 与便携版 .tar.gz
+# 安装锁定依赖，测试、构建并打包。glibc > 2.31 的主机须提供 Docker。
 bash scripts/build-kylin-linux.sh
 ```
-构建完成后，产物位于 `dist-kylin/` 目录：
-- `dist-kylin/quilla_0.14.0_amd64_kylin_hygon3350.deb`：支持双击通过「麒麟软件包安装器」或 `sudo dpkg -i` 一键安装。
-- `dist-kylin/quilla-v0.14.0-kylin-hygon3350-portable-x86_64.tar.gz`：免 root 绿色便携版，解压后运行 `./quilla` 即可启动。
 
-### 3. 通过 GitHub Actions 云端自动构建
-将代码推送到 GitHub 仓库后，仓库内置的 `.github/workflows/build-linux-kylin.yml` 工作流会自动编译并上传 `Quilla-v0.14.0-Kylin-Hygon3350-Linux-x86_64` 制品包。
+较新的构建主机通过 Ubuntu 20.04 基线容器编译 Rust。项目的 `custom-protocol` 特性用于将前端资源嵌入发行包；开发时用 `pnpm tauri dev` 连接 Vite。构建脚本会先检查 ELF 的架构、最高 GLIBC 符号版本、WebKitGTK 和 libsoup 依赖，再生成 `dist-kylin/` 下的 DEB、便携包和 `ABI-VERIFICATION-REPORT.txt`。也可以单独执行 `bash tests/kylin-packaging.sh` 测试打包逻辑，该测试不会安装应用。
+
+### 使用与排查
+
+- `quilla_0.15.0_amd64_kylin-v10-sp1.deb`：用系统软件包安装器打开。安装脚本不修改系统执行控制策略。
+- `quilla-v0.15.0-kylin-v10-sp1-portable-x86_64.tar.gz`：解压后在目录中运行 `./quilla`。便携版仍需上述系统运行库，无须替换系统文件。
+- 窗口白屏、闪烁或虚拟机输入卡死时，可运行 `./quilla --safe-render`（安装版使用 `quilla --safe-render`）启动独立的兼容渲染进程。保留系统输入法配置。用 `--new-window` 新开窗口；普通文件参数会转给主实例。
+
+GitHub Actions 对分支与 PR 仅上传构建制品。只有推送与包版本匹配的 `v*` 标签才会尝试上传到已有 Release。上线前请在目标设备完成[麒麟与 Windows 验收清单](docs/audit-kylin-v10-sp1.zh-CN.md)。
 
 ---
 
