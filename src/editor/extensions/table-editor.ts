@@ -18,6 +18,14 @@ import {
   getSavedTableColumnWidthRatios,
 } from "../markdown-ast-renderer";
 
+// 单元格的可编辑 DOM 比文档早 260ms 更新。快捷保存和切换标签不能只读旧文档。
+const tableFlushers = new WeakMap<HTMLElement, () => void>();
+
+export function flushPendingTableEdit(view: EditorView) {
+  const active = view.dom.querySelector<HTMLElement>("figure.table-figure.focused");
+  if (active) tableFlushers.get(active)?.();
+}
+
 export { isTableDelimiter };
 export type { TableBlock };
 
@@ -1280,6 +1288,12 @@ class InteractiveTableWidget extends WidgetType {
       }
     };
 
+    tableFlushers.set(container, () => {
+      if (debouncedInputTimer !== null && container.isConnected) {
+        flushActiveCellContent();
+        syncToDoc();
+      }
+    });
     renderTableDOM();
 
     let isSelecting = false;

@@ -1,5 +1,5 @@
-import { Annotation, EditorState, Extension, Prec, Transaction } from "@codemirror/state";
-import { EditorView, keymap } from "@codemirror/view";
+import { Annotation, EditorState, Extension, Prec, StateEffect, Transaction } from "@codemirror/state";
+import { EditorView, keymap, ViewPlugin, ViewUpdate } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, undo, redo } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
 import { defaultHighlightStyle, syntaxHighlighting } from "@codemirror/language";
@@ -16,7 +16,7 @@ import {
 import { docStructureField } from "./extensions/doc-structure";
 import { inlineBoundaryCursorGuardExtension } from "./extensions/inline-boundary-guard";
 import { imeGuardPlugin } from "./extensions/ime-guard";
-import { tableKeymap, tableLiveViewField } from "./extensions/table-editor";
+import { flushPendingTableEdit, tableKeymap, tableLiveViewField } from "./extensions/table-editor";
 import { formattingKeymap } from "./extensions/formatting-keymap";
 import { setupImageAndDropHandlers } from "./extensions/image-handler";
 import { mermaidLiveViewField } from "./extensions/mermaid-extension";
@@ -42,7 +42,9 @@ import { blockHandlePlugin } from "./extensions/block-handle";
 import { slashCommandExtension } from "./extensions/slash-command";
 import { setupWikiLinkInteractions, handleTagClickTrigger } from "./extensions/wiki-link";
 import { isOutlineJumpLocked } from "../components/outline";
-import { TextDeltaPayload } from "../components/auto-recovery";
+import type { TextDeltaPayload } from "../components/auto-recovery";
+import { appendSequentialDeltas, wordCountField } from "./change-tracking";
+export { countMixedWords } from "./change-tracking";
 import { invoke } from "@tauri-apps/api/core";
 
 export const splitSyncAnnotation = Annotation.define<boolean>();
@@ -57,13 +59,20 @@ export interface EditorCallbacks {
   onOpenWorkspace?: (dirPath: string) => void;
 }
 
-/**
- * 精准统计中英文混合词数：单个汉字/日文假名计 1 词，连续英文单词/数字计 1 词，
- * 与 stats-popover.ts 详情弹窗口径完全一致
- */
-export function countMixedWords(text: string): number {
-  const matches = text.match(/[\u4e00-\u9fa5\u3040-\u30ff]|[a-zA-Z0-9_\-]+/g);
-  return matches ? matches.length : 0;
+const pendingUpdates = new WeakMap<EditorView, () => void>();
+
+/** 在切换标签、读取保存内容、关闭分屏前，先提交单元格，再结清对应文档的通知。 */
+export function flushPendingEditorChanges(view: EditorView | null | undefined) {
+  if (!view) return;
+  flushPendingTableEdit(view);
+  pendingUpdates.get(view)?.();
+}
+
+/** 分屏之间转移文档时保留选区、折叠与历史，但事件回调必须归目标视图所有。 */
+export function adaptEditorStateForView(view: EditorView, state: EditorState): EditorState {
+  const extensions: Extension[] | undefined = (view as any)._quillaExtensions;
+  if (!extensions || state === view.state) return state;
+  return state.update({ effects: StateEffect.reconfigure.of(extensions) }).state;
 }
 
 const cleanFocusTheme = EditorView.theme({
@@ -261,29 +270,58 @@ export function createEditor(
   initialDoc: string,
   callbacks: EditorCallbacks
 ): EditorView {
-  let debounceTimer: any = null;
-  let pendingDeltas: TextDeltaPayload[] = [];
   let lastEditTime = 0;
 
-  // 行级词数增量缓存，避免大文档每次按键对全文执行正则扫描
-  let lineWordCounts: number[] = [];
-  let cachedTotalWords = 0;
-  let wordCacheInitialized = false;
+  // ViewPlugin 实例的寿命与当前文档绑定。setState / destroy 会清理尚未执行的通知，
+  // 防止 120ms 内切换标签时将旧文档的增量发往另一个文件。
+  const pendingPlugin = ViewPlugin.fromClass(
+    class {
+      private timer: ReturnType<typeof setTimeout> | undefined;
+      private deltas: TextDeltaPayload[] = [];
+      private outlineSignature: string | undefined;
+      private readonly onWindowExit = () => flushPendingEditorChanges(this.view);
 
-  const initOrRebuildWordCache = (doc: EditorState["doc"]) => {
-    lineWordCounts = new Array(doc.lines);
-    let sum = 0;
-    let idx = 0;
-    const iter = doc.iterLines();
-    while (!iter.next().done && idx < doc.lines) {
-      const w = countMixedWords(iter.value);
-      lineWordCounts[idx] = w;
-      sum += w;
-      idx++;
+      constructor(readonly view: EditorView) {
+        this.outlineSignature = view.state.field(docStructureField, false)?.headingsSignature;
+        pendingUpdates.set(view, this.flush);
+        window.addEventListener("blur", this.onWindowExit);
+        window.addEventListener("beforeunload", this.onWindowExit, true);
+      }
+
+      update(update: ViewUpdate) {
+        if (!update.docChanged) return;
+        appendSequentialDeltas(this.deltas, update.changes);
+        clearTimeout(this.timer);
+        this.timer = setTimeout(this.flush, 120);
+      }
+
+      private readonly flush = () => {
+        if (!this.deltas.length) return;
+        clearTimeout(this.timer);
+        this.timer = undefined;
+        const state = this.view.state;
+        const deltas = this.deltas;
+        this.deltas = [];
+        const signature = state.field(docStructureField, false)?.headingsSignature;
+        callbacks.onChange(state.doc.toString(), deltas);
+        if (pendingUpdates.get(this.view) !== this.flush) return;
+        callbacks.onStatsUpdate(state.field(wordCountField), state.doc.length);
+        // 正文输入未改变任何标题或行号时，不必重建整棵大纲 DOM。
+        if (signature === undefined || signature !== this.outlineSignature) {
+          this.outlineSignature = signature;
+          callbacks.onOutlineUpdate(extractOutlineHeadings(state.doc, state));
+        }
+      };
+
+      destroy() {
+        clearTimeout(this.timer);
+        this.deltas = [];
+        pendingUpdates.delete(this.view);
+        window.removeEventListener("blur", this.onWindowExit);
+        window.removeEventListener("beforeunload", this.onWindowExit, true);
+      }
     }
-    cachedTotalWords = sum;
-    wordCacheInitialized = true;
-  };
+  );
 
   const updateListener = EditorView.updateListener.of((update) => {
     if (update.docChanged) {
@@ -295,76 +333,6 @@ export function createEditor(
         }
       }
       lastEditTime = performance.now();
-      const oldDoc = update.startState.doc;
-      const newDoc = update.state.doc;
-
-      if (!wordCacheInitialized || lineWordCounts.length !== oldDoc.lines) {
-        initOrRebuildWordCache(newDoc);
-      } else {
-        // 支持单区间增删行（如 Enter 换行或 Backspace 合并行）的 O(1) 增量词数数组 splice 更新，彻底消除大文档回车重算全文词数的卡顿
-        let rangeCount = 0;
-        let singleRange: { sA: number; eA: number; sB: number; eB: number } | null = null;
-        update.changes.iterChangedRanges((fromA, toA, fromB, toB) => {
-          rangeCount++;
-          if (rangeCount === 1) {
-            singleRange = {
-              sA: oldDoc.lineAt(fromA).number,
-              eA: oldDoc.lineAt(toA).number,
-              sB: newDoc.lineAt(fromB).number,
-              eB: newDoc.lineAt(toB).number,
-            };
-          }
-        });
-
-        if (rangeCount === 1 && singleRange) {
-          const { sA, eA, sB, eB } = singleRange as {
-            sA: number;
-            eA: number;
-            sB: number;
-            eB: number;
-          };
-          let removedWords = 0;
-          for (let ln = sA; ln <= eA; ln++) {
-            removedWords += lineWordCounts[ln - 1] || 0;
-          }
-          const newCounts: number[] = [];
-          let addedWords = 0;
-          for (let ln = sB; ln <= eB; ln++) {
-            const w = countMixedWords(newDoc.line(ln).text);
-            newCounts.push(w);
-            addedWords += w;
-          }
-          lineWordCounts.splice(sA - 1, eA - sA + 1, ...newCounts);
-          cachedTotalWords += addedWords - removedWords;
-        } else {
-          initOrRebuildWordCache(newDoc);
-        }
-      }
-
-      update.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
-        pendingDeltas.push({
-          fromChar: fromA,
-          toChar: toA,
-          insert: inserted.toString(),
-        });
-      });
-
-      clearTimeout(debounceTimer);
-      debounceTimer = setTimeout(() => {
-        const state = update.view.state;
-        const doc = state.doc;
-        const text = doc.toString();
-
-        const chars = doc.length;
-        callbacks.onStatsUpdate(Math.max(0, cachedTotalWords), chars);
-
-        const headings = extractOutlineHeadings(doc, state);
-        callbacks.onOutlineUpdate(headings);
-
-        const flushedDeltas = pendingDeltas;
-        pendingDeltas = [];
-        callbacks.onChange(text, flushedDeltas);
-      }, 120);
     }
 
     if ((update.selectionSet || update.docChanged) && callbacks.onCursorLineChange) {
@@ -380,6 +348,8 @@ export function createEditor(
     documentPathStateField,
     headingFoldStateField,
     docStructureField,
+    wordCountField,
+    pendingPlugin,
     inlineBoundaryCursorGuardExtension,
     syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
     imeGuardPlugin,
@@ -551,8 +521,7 @@ export function createEditor(
   setupWikiLinkInteractions(view);
 
   // 初次触发一次统计与大纲构建
-  initOrRebuildWordCache(view.state.doc);
-  callbacks.onStatsUpdate(cachedTotalWords, initialDoc.length);
+  callbacks.onStatsUpdate(view.state.field(wordCountField), view.state.doc.length);
   callbacks.onOutlineUpdate(extractOutlineHeadings(view.state.doc, view.state));
 
   return view;
