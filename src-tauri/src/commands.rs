@@ -1755,7 +1755,7 @@ pub fn window_is_maximized(window: tauri::Window) -> Result<bool, String> {
 }
 
 #[tauri::command]
-pub fn window_close(window: tauri::Window, state: State<'_, AppState>) {
+pub fn window_close(window: tauri::Window, state: State<'_, AppState>) -> Result<(), String> {
     let label = window.label().to_string();
     if let Ok(mut closing) = state.force_closing_windows.lock() {
         closing.insert(label.clone());
@@ -1768,7 +1768,7 @@ pub fn window_close(window: tauri::Window, state: State<'_, AppState>) {
         let prefix = format!("{}::", label);
         bufs.retain(|k, _| !k.starts_with(&prefix) && k != &label);
     }
-    let _ = window.close();
+    window.close().map_err(|err| err.to_string())
 }
 
 #[tauri::command]

@@ -202,7 +202,8 @@ class App {
   private workspaceSequence = 0;
   private workspaceSwitchPending = false;
   private workspaceRefreshTimer: ReturnType<typeof setTimeout> | undefined;
-  private isClosingConfirmationOpen: boolean = false;
+  private isClosingConfirmationOpen = false;
+  private allowWindowUnload = false;
   private searchCaseSensitive: boolean = false;
   private searchDebounceTimer: any = null;
   private lastSelfSaveInfo: { path: string; timestamp: number } = { path: "", timestamp: 0 };
@@ -493,7 +494,7 @@ class App {
         }
         const normSaved = pathKey(savedPath);
         if (
-          normSaved === this.lastSelfSaveInfo.path &&
+          !currentWinLabel && normSaved === this.lastSelfSaveInfo.path &&
           Date.now() - this.lastSelfSaveInfo.timestamp < 2500
         ) {
           return;
@@ -758,7 +759,7 @@ class App {
     window.addEventListener("beforeunload", (e) => {
       const anyDirty =
         this.isModified || (this.tabsManager?.getAllTabs().some((t) => t.isModified) ?? false);
-      if (anyDirty) {
+      if (anyDirty && !this.allowWindowUnload) {
         e.preventDefault();
         e.returnValue = "";
       }
@@ -1315,23 +1316,39 @@ class App {
     this.isClosingConfirmationOpen = true;
     try {
       this.tabsManager?.snapshotActiveTabState();
-      const allTabs = this.tabsManager?.getAllTabs() || [];
+      const allTabs = [...(this.tabsManager?.getAllTabs() ?? [])];
+      const discards = new Map<DocumentTab, ReturnType<TabsManager["getTabDocument"]>>();
       for (const tab of allTabs) {
         if (tab.isModified) {
           this.tabsManager?.activateTab(tab.id);
-          const choice = await this.confirmDiscardOrSave(tab);
+          const choice = await this.confirmDiscardOrSave(tab, false);
           if (choice === "cancel") return;
+          if (choice === "discard" && this.tabsManager) {
+            discards.set(tab, this.tabsManager.getTabDocument(tab));
+          }
         }
       }
+      this.tabsManager?.snapshotActiveTabState();
+      if (this.tabsManager?.getAllTabs().some((tab) =>
+        tab.isModified && discards.get(tab) !== this.tabsManager!.getTabDocument(tab)
+      )) {
+        showToast("关闭过程中还有新修改，请检查后再关闭", "info");
+        return;
+      }
+      for (const tab of discards.keys()) clearRecoverySnapshot(tab.filePath, tab.id);
+      this.allowWindowUnload = true;
       await invoke("window_close");
     } catch (e) {
+      this.allowWindowUnload = false;
       console.error("关闭窗口失败:", e);
     } finally {
       this.isClosingConfirmationOpen = false;
     }
   }
 
-  private async confirmDiscardOrSave(activeTab = this.tabsManager?.getActiveTab()): Promise<"save" | "discard" | "cancel"> {
+  private async confirmDiscardOrSave(
+    activeTab = this.tabsManager?.getActiveTab(), clearOnDiscard = true
+  ): Promise<"save" | "discard" | "cancel"> {
     if (!activeTab || !this.tabsManager) return "discard";
     if (documentTextMatches(this.tabsManager.getTabDocument(activeTab).toString(), activeTab.savedContent)) {
       return "discard";
@@ -1343,7 +1360,7 @@ class App {
       const success = await this.saveFile(false, activeTab);
       return success ? "save" : "cancel";
     }
-    if (choice === "discard") {
+    if (choice === "discard" && clearOnDiscard) {
       clearRecoverySnapshot(activeTab.filePath, activeTab.id);
     }
     return choice;
