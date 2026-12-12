@@ -24,6 +24,7 @@ STUB = r"""
         case "get_cli_open_file": return null;
         case "check_is_directory": return false;
         case "read_file_content": return f.contents[args.path] ?? "";
+        case "read_heading_section": return "source: " + args.path;
         case "get_runtime_platform_info": return {
           platform: "linux", arch: "x86_64", distro_name: "Kylin", logical_cores: 2,
         };
@@ -147,6 +148,29 @@ def test_app(page):
               after.svg.includes('test-after-error')];
     }""")
     assert all(diagrams), diagrams
+    wiki = page.evaluate("""async () => {
+      const { registerWikiWorkspaceProvider, fetchTransclusionSectionContent,
+        updateTransclusionSectionContent } = await import('/src/editor/extensions/wiki-link.ts');
+      const files = [
+        {path: '/notes/Note.md', stem: 'Note', name: 'Note.md'},
+        {path: '/notes/note.md', stem: 'note', name: 'note.md'},
+        {path: '/second/Note.md', stem: 'Note', name: 'Note.md'}
+      ];
+      registerWikiWorkspaceProvider({
+        getActiveFilePath: () => '/notes/active.md',
+        getWorkspaceRoot: () => '/notes',
+        getWorkspaceMarkdownFiles: async () => files,
+        onOpenWikiTarget: () => {},
+      });
+      return [
+        await fetchTransclusionSectionContent('note', 'H'),
+        await fetchTransclusionSectionContent('Note', 'H'),
+        await updateTransclusionSectionContent('Note', 'H', 'changed', undefined, null,
+          { filePath: '/notes/Note.md', content: 'source before editing' }),
+      ];
+    }""")
+    assert wiki[0]["filePath"] == "/notes/note.md", wiki
+    assert not wiki[1]["found"] and not wiki[2], wiki
 
 
 if __name__ == "__main__":
