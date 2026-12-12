@@ -1719,9 +1719,9 @@ class CodeBlockHeaderWidget extends WidgetType {
         return;
       }
       const formatted = formatCodeSnippet(currentCode, currentLang);
-      if (range && range.endLine > range.startLine + 1 && formatted !== currentCode) {
+      if (range && range.endLine > range.startLine && formatted !== currentCode) {
         const bodyStart = view.state.doc.line(range.startLine + 1).from;
-        const bodyEnd = view.state.doc.line(range.endLine - 1).to;
+        const bodyEnd = view.state.doc.line(range.unclosed ? range.endLine : range.endLine - 1).to;
         view.dispatch({
           changes: { from: bodyStart, to: bodyEnd, insert: formatted },
           userEvent: "input.code.format",
@@ -1920,15 +1920,17 @@ class TocWidget extends WidgetType {
       empty.textContent = "文档暂无标题";
       card.appendChild(empty);
     } else {
-      const minLvl = Math.min(...structure.headings.map((h) => h.level));
+      const minLvl = structure.headings.reduce((min, h) => Math.min(min, h.level), 6);
       for (const h of structure.headings) {
         const li = document.createElement("li");
         li.className = `cm-toc-item cm-toc-level-${h.level}`;
         li.style.paddingLeft = `${Math.max(0, h.level - minLvl) * 16}px`;
         li.textContent = h.text;
-        const targetPos = h.from;
         li.addEventListener("click", (e) => {
           e.stopPropagation();
+          // 同一行之前的文字长度可能变化，旧的字符偏移已无效。
+          if (h.line > view.state.doc.lines) return;
+          const targetPos = view.state.doc.line(h.line).from;
           view.dispatch({
             selection: { anchor: targetPos },
             effects: [EditorView.scrollIntoView(targetPos, { y: "start", yMargin: 40 })],
@@ -1952,13 +1954,14 @@ class TocWidget extends WidgetType {
     return card;
   }
 
-  updateDOM(dom: HTMLElement): boolean {
+  updateDOM(dom: HTMLElement, _view: EditorView, previous: this): boolean {
+    if (previous.headingsSignature !== this.headingsSignature) return false;
     dom.dataset.linePos = String(this.linePos);
     return true;
   }
 
   eq(other: TocWidget) {
-    return other.headingsSignature === this.headingsSignature;
+    return other.linePos === this.linePos && other.headingsSignature === this.headingsSignature;
   }
 }
 

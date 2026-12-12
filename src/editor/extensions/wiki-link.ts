@@ -946,7 +946,13 @@ export class BacklinksController {
       });
     }
 
-    this.listEl.replaceChildren(frag);
+    // 较旧 WebKitGTK 未实现 ParentNode.replaceChildren。
+    if (typeof this.listEl.replaceChildren === "function") {
+      this.listEl.replaceChildren(frag);
+    } else {
+      this.listEl.textContent = "";
+      this.listEl.appendChild(frag);
+    }
 
     if (this.outlineListEl && this.outlineSectionEl) {
       const outlineFrag = document.createDocumentFragment();
@@ -975,7 +981,12 @@ export class BacklinksController {
           });
         }
       }
-      this.outlineListEl.replaceChildren(outlineFrag);
+      if (typeof this.outlineListEl.replaceChildren === "function") {
+        this.outlineListEl.replaceChildren(outlineFrag);
+      } else {
+        this.outlineListEl.textContent = "";
+        this.outlineListEl.appendChild(outlineFrag);
+      }
     }
   }
 

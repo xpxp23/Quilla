@@ -1107,8 +1107,11 @@ class InteractiveTableWidget extends WidgetType {
         updateToolbarPositionAndState();
       });
 
-      cellEditor.addEventListener("input", () => {
-        if (isRebuildingDOM || isUndoingOrRedoing) return;
+      // 候选词尚未上屏时不要启动 260ms 落文档计时器，更不能把拼音写入撤销栈。
+      let composing = false;
+      let compositionChanged = false;
+      const queueCellCommit = () => {
+        if (isRebuildingDOM || isUndoingOrRedoing || !cell.isConnected) return;
         hasUserEdited = true;
         const val = formatHTMLToMarkdown(cell);
         if (rIdx === -1) {
@@ -1123,9 +1126,32 @@ class InteractiveTableWidget extends WidgetType {
             syncToDoc();
           }
         }, 260);
-      });
+      };
 
+      cellEditor.addEventListener("compositionstart", () => {
+        composing = true;
+        compositionChanged = false;
+        if (debouncedInputTimer !== null) {
+          clearTimeout(debouncedInputTimer);
+          debouncedInputTimer = null;
+        }
+      });
+      cellEditor.addEventListener("compositionend", () => {
+        composing = false;
+        if (compositionChanged || hasUserEdited) queueCellCommit();
+        compositionChanged = false;
+      });
+      cellEditor.addEventListener("input", (e) => {
+        if (composing || (e as InputEvent).isComposing) {
+          compositionChanged = true;
+          return;
+        }
+        queueCellCommit();
+      });
       cellEditor.addEventListener("blur", () => {
+        composing = false;
+        if (compositionChanged) queueCellCommit();
+        compositionChanged = false;
         if (
           isRebuildingDOM ||
           isUndoingOrRedoing ||
