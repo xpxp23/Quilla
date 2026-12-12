@@ -7,7 +7,7 @@
 # - libwebkit2gtk-4.0-37 (`2.38.6`)
 # - libsoup-2.4-1 (`2.70.0`)
 # 本脚本在官方 `ubuntu:20.04` 容器中执行 Rust 编译、ABI 门禁验证与 DEB/便携包打包，
-# 确保产出的二进制在不修改银河麒麟系统任何系统库的情况下 100% 原生启动运行。
+# 使用旧版系统库；通过静态检查后仍须上目标机验证。
 # ==============================================================================
 set -euo pipefail
 
@@ -37,7 +37,6 @@ apt-get install -y --no-install-recommends \
   libwebkit2gtk-4.0-dev \
   libjavascriptcoregtk-4.0-dev \
   libsoup2.4-dev \
-  libayatana-appindicator3-dev \
   xdg-utils \
   desktop-file-utils \
   shared-mime-info
@@ -52,15 +51,6 @@ rustc --version
 cargo --version
 ldd --version | head -n1 || true
 
-echo "=== [Ubuntu 20.04 Focal / glibc 2.31 Container] 3. 编译 Quilla v0.15.0 (Tauri v1.8 + 海光 3350 AVX2/FMA) ==="
-CORES="$(nproc 2>/dev/null || echo 8)"
-export RUSTFLAGS="-C target-feature=+sse4.2,+avx,+avx2,+fma,+bmi1,+bmi2,+lzcnt,+popcnt,+aes -C link-arg=-Wl,-rpath,\$ORIGIN/lib:/opt/quilla/lib"
-
-cargo build --manifest-path src-tauri/Cargo.toml --release -j "$CORES"
-
-echo "=== [Ubuntu 20.04 Focal / glibc 2.31 Container] 4. 执行银河麒麟 V10 SP1 ABI 门禁校验 ==="
-mkdir -p dist-kylin
-bash scripts/verify-kylin-abi.sh "src-tauri/target/release/quilla" "dist-kylin/ABI-VERIFICATION-REPORT.txt"
-
-echo "=== [Ubuntu 20.04 Focal / glibc 2.31 Container] 5. 打包银河麒麟 V10 SP1 DEB 与便携版 ==="
-bash scripts/package-kylin-deb.sh
+# The host prepares dist/. Do not reuse a host target dir with a different libc.
+export CARGO_TARGET_DIR=/tmp/quilla-focal-target
+bash scripts/build-kylin-native.sh

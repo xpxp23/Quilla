@@ -27,19 +27,15 @@ fi
 
 # 2. 构建前端静态资源
 cd "${PROJECT_ROOT}"
-if command -v pnpm >/dev/null 2>&1; then
-  pnpm install --frozen-lockfile || pnpm install
-  pnpm build
-else
-  npm install
-  npm run build
-fi
+pnpm install --frozen-lockfile
+pnpm test
+pnpm build
 
 # 3. 编译 Rust 后端（不强制 AVX2/FMA，确保 KVM/QEMU 默认虚拟 CPU 100% 兼容）
 cd "${PROJECT_ROOT}/src-tauri"
-cargo build --release --features custom-protocol
+cargo build --locked --release --bin quilla --features custom-protocol
 
-BIN_PATH="${PROJECT_ROOT}/src-tauri/target/release/quilla"
+BIN_PATH="${CARGO_TARGET_DIR:-$PROJECT_ROOT/src-tauri/target}/release/quilla"
 if [[ ! -f "${BIN_PATH}" ]]; then
   echo "[ERROR] 未找到编译产物: ${BIN_PATH}" >&2
   exit 1
@@ -51,6 +47,7 @@ PKG_NAME="quilla-${VERSION}-kylin-v11-${ARCH}"
 STAGE_DIR="${OUT_DIR}/${PKG_NAME}"
 rm -rf "${STAGE_DIR}"
 mkdir -p "${STAGE_DIR}/bin"
+QUILLA_TARGET_KYLIN=v11 bash "$SCRIPT_DIR/verify-kylin-abi.sh" "$BIN_PATH" "$STAGE_DIR/ABI-VERIFICATION-REPORT.txt"
 
 cp "${BIN_PATH}" "${STAGE_DIR}/bin/quilla-bin"
 chmod +x "${STAGE_DIR}/bin/quilla-bin"
@@ -59,11 +56,7 @@ cat > "${STAGE_DIR}/quilla.sh" << 'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-export WEBKIT_DISABLE_DMABUF_RENDERER="${WEBKIT_DISABLE_DMABUF_RENDERER:-1}"
-# KVM/QEMU 虚拟化或无硬件渲染节点时自动关闭 WebKitGTK 硬件合成，防止界面冻结/无法输入
-if [[ ! -e /dev/dri/renderD128 ]] || grep -qiE "kvm|qemu|vmware|virtualbox" /sys/class/dmi/id/product_name 2>/dev/null; then
-  export WEBKIT_DISABLE_COMPOSITING_MODE="${WEBKIT_DISABLE_COMPOSITING_MODE:-1}"
-fi
+# Rendering and input methods are selected before GTK starts in Rust.
 exec "${SELF_DIR}/bin/quilla-bin" "$@"
 EOF
 chmod +x "${STAGE_DIR}/quilla.sh"
