@@ -15,6 +15,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::Emitter;
 use tauri::{Manager, State};
 
+pub mod quarantine;
+
 fn normalize_buffer_path_key(raw: &str) -> String {
     #[cfg(target_os = "windows")]
     {
@@ -120,16 +122,6 @@ pub struct FileItem {
     pub is_dir: bool,
     pub modified_ms: u64,
     pub children: Option<Vec<FileItem>>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OrphanCleanupResult {
-    #[serde(rename = "removedCount")]
-    pub removed_count: usize,
-    #[serde(rename = "quarantinePath")]
-    pub quarantine_path: Option<String>,
-    #[serde(rename = "failedCount")]
-    pub failed_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2004,149 +1996,6 @@ pub fn delete_path(path: String, state: State<'_, AppState>) -> Result<(), Strin
         state.workspace_index.remove_path(p);
     }
     Ok(())
-}
-
-/// 将疑似无引用图片移动到隔离目录；不清空隔离目录，也不删除原资源目录。
-#[tauri::command]
-pub async fn cleanup_orphan_assets(
-    current_file_path: Option<String>,
-    workspace_root: Option<String>,
-    window: tauri::Window,
-    state: State<'_, AppState>,
-) -> Result<OrphanCleanupResult, String> {
-    let inferred_root = current_file_path
-        .as_deref()
-        .and_then(|p| Path::new(p).parent())
-        .map(|p| p.to_string_lossy().to_string());
-    let current_root = resolve_window_workspace(&window, &state);
-    if current_root != workspace_root {
-        return Err("工作区已变化，未移动任何图片，请重新确认".into());
-    }
-    let root_str = current_root.or(inferred_root)
-        .ok_or_else(|| "请先打开工作区或保存当前文档后再扫描图片".to_string())?;
-    let root = fs::canonicalize(root_str).map_err(|e| format!("无法读取目标目录: {}", e))?;
-    tauri::async_runtime::spawn_blocking(move || quarantine_orphan_assets(&root))
-        .await
-        .map_err(|e| format!("图片扫描任务异常: {}", e))?
-}
-
-fn quarantine_orphan_assets(root: &Path) -> Result<OrphanCleanupResult, String> {
-    let walker = ignore::WalkBuilder::new(root)
-        .hidden(false)
-        .ignore(false)
-        .git_ignore(false)
-        .git_global(false)
-        .git_exclude(false)
-        .follow_links(false)
-        .filter_entry(|entry| {
-            entry.depth() == 0 ||
-                !matches!(entry.file_name().to_str(), Some(".git" | ".quilla-quarantine" | "node_modules" | "target"))
-        })
-        .build();
-
-    let mut scan_files = Vec::new();
-    let mut candidates = Vec::new();
-    const IMG_EXTS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico", "avif"];
-    for entry in walker {
-        let entry = entry.map_err(|e| format!("目录扫描不完整，未移动任何图片: {}", e))?;
-        if !entry.file_type().is_some_and(|file_type| file_type.is_file()) {
-            continue;
-        }
-        let path = entry.path();
-        let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-        if matches!(
-            extension.as_str(),
-            "md" | "markdown" | "mdown" | "mkd" | "txt" | "html" | "htm" | "css" | "json" | "yaml" | "yml"
-        ) {
-            scan_files.push(path.to_owned());
-        } else if IMG_EXTS.contains(&extension.as_str()) {
-            let asset_parent = path.parent().and_then(Path::file_name)
-                .and_then(|part| part.to_str()).unwrap_or("").to_ascii_lowercase();
-            if asset_parent == "assets" || asset_parent.ends_with(".assets") {
-                candidates.push(path.to_owned());
-            }
-        }
-    }
-    let mut candidates: Vec<(PathBuf, String)> = candidates
-        .into_iter()
-        .filter_map(|path| {
-            let name = path.file_name()?.to_str()?.to_lowercase();
-            Some((path, name))
-        })
-        .collect();
-    for path in scan_files {
-        if candidates.is_empty() { break; }
-        let content = fs::read_to_string(&path)
-            .map_err(|e| format!("无法读取 {}，未移动任何图片: {}", path.display(), e))?;
-        let text = urlencoding_decode(&content).to_lowercase();
-        let explicit = extract_referenced_image_filenames(&content);
-        candidates.retain(|(_, name)| !text.contains(name) && !explicit.contains(name));
-    }
-    if candidates.is_empty() {
-        return Ok(OrphanCleanupResult { removed_count: 0, quarantine_path: None, failed_count: 0 });
-    }
-    let quarantine_root = root.join(".quilla-quarantine");
-    if fs::symlink_metadata(&quarantine_root).is_ok_and(|meta| !meta.is_dir()) {
-        return Err("隔离目录不是普通目录，未移动任何图片".into());
-    }
-    fs::create_dir_all(&quarantine_root).map_err(|e| format!("无法创建隔离目录: {}", e))?;
-    let destination = tempfile::Builder::new().prefix("images-").tempdir_in(quarantine_root)
-        .map_err(|e| format!("无法创建隔离批次: {}", e))?.keep();
-    let mut removed_count = 0;
-    let mut failed_count = 0;
-    for (source, _) in candidates {
-        let moved = source.strip_prefix(root).ok().and_then(|relative| {
-            let to = destination.join(relative);
-            fs::create_dir_all(to.parent()?).ok()?;
-            fs::rename(&source, to).ok()
-        });
-        if moved.is_some() { removed_count += 1; } else { failed_count += 1; }
-    }
-    Ok(OrphanCleanupResult {
-        removed_count,
-        quarantine_path: Some(destination.to_string_lossy().into_owned()),
-        failed_count,
-    })
-}
-
-#[cfg(test)]
-mod quarantine_tests {
-    use super::*;
-
-    #[test]
-    fn preserves_referenced_images_and_quarantines_only_the_candidate() {
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path();
-        let assets = root.join("nested").join("Note.assets");
-        fs::create_dir_all(&assets).unwrap();
-        fs::write(assets.join("in-use.png"), "keep").unwrap();
-        fs::write(assets.join("unused.png"), "restore").unwrap();
-        fs::write(
-            root.join("Readme.md"),
-            "![caption](nested/Note.assets/in-use.png)",
-        ).unwrap();
-        let result = quarantine_orphan_assets(root).unwrap();
-        assert_eq!(result.removed_count, 1);
-        assert_eq!(result.failed_count, 0);
-        assert_eq!(fs::read_to_string(assets.join("in-use.png")).unwrap(), "keep");
-        assert!(!assets.join("unused.png").exists());
-        let quarantined = PathBuf::from(result.quarantine_path.unwrap())
-            .join("nested").join("Note.assets").join("unused.png");
-        assert_eq!(fs::read_to_string(quarantined).unwrap(), "restore");
-    }
-
-    #[test]
-    fn scan_error_preserves_all_assets() {
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path();
-        fs::create_dir(root.join("assets")).unwrap();
-        let image = root.join("assets/a.png");
-        fs::write(&image, "keep").unwrap();
-        fs::write(root.join("note.md"), [0xff]).unwrap();
-        assert!(quarantine_orphan_assets(root).is_err());
-        assert_eq!(fs::read_to_string(&image).unwrap(), "keep");
-        assert!(!root.join(".quilla-quarantine").exists());
-    }
 }
 
 /// 实时检测操作系统中 Quilla 的默认打开程序关联状态与右键菜单挂载状态 (v0.9 Typora 同款状态感知 & v0.13.0 银河麒麟 UKUI/Peony 增强)

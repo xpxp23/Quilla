@@ -1,6 +1,7 @@
 import { getFontSizeScale } from "./theme-studio";
 import { invoke } from "@tauri-apps/api/core";
-import { showAssetCleanupConfirmDialog, showToast } from "./save-dialog";
+import { showToast } from "./save-dialog";
+import { openImageManager, type AssetCleanupContext } from "./image-quarantine";
 import { activateDialog } from "./dialog-focus";
 import { openThemeStudioModal } from "./theme-studio";
 import { themeLoader } from "../themes/theme-loader";
@@ -129,23 +130,9 @@ export function applyPreferencesToDOM(prefs: AppPreferences = currentPrefs) {
   document.body?.classList.toggle("auto-hide-single-tab", prefs.autoHideSingleTab);
 }
 
-interface AssetCleanupContext {
-  workspaceRoot: string | null;
-  filePath: string | null;
-  hasDirtyTabs: boolean;
-}
-
 let getAssetCleanupContext: (() => AssetCleanupContext) | null = null;
 export function setAssetCleanupContext(getContext: () => AssetCleanupContext) {
   getAssetCleanupContext = getContext;
-}
-
-function cleanupDirectory(ctx: AssetCleanupContext): string | null {
-  if (ctx.workspaceRoot) return ctx.workspaceRoot;
-  const path = ctx.filePath;
-  if (!path) return null;
-  const separator = /windows/i.test(navigator.userAgent) ? Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/")) : path.lastIndexOf("/");
-  return separator < 0 ? null : path.slice(0, separator + 1);
 }
 
 let prefModalEl: HTMLElement | null = null;
@@ -158,6 +145,7 @@ function closePreferences() {
 
 function showPreferences(modal: HTMLElement) {
   if (!releaseFocus) {
+    modal.querySelector<HTMLElement>("#pref-cleanup-result")!.textContent = "";
     releaseFocus = activateDialog(modal, modal.querySelector<HTMLElement>("#pref-close-btn")!, closePreferences);
   }
 }
@@ -509,11 +497,12 @@ export function openPreferencesModal() {
 
           <div class="pref-row">
             <div class="pref-label-group">
-              <span class="pref-label">整理未引用图片</span>
-              <span class="pref-desc">扫描当前工作区或文档目录，将疑似未引用的图片移至隔离目录，保留原有相对路径。</span>
+              <span class="pref-label">本地图片管理</span>
+              <span class="pref-desc">先检查疑似未引用的图片，再选择要隔离的项目。可随时按原路径恢复。</span>
             </div>
             <div class="pref-control">
-              <button type="button" class="pref-action-btn secondary" id="pref-cleanup-assets-btn">整理图片…</button>
+              <button type="button" class="pref-action-btn secondary" id="pref-cleanup-assets-btn">检查图片…</button>
+              <button type="button" class="pref-action-btn" id="pref-restore-assets-btn">隔离区…</button>
             </div>
           </div>
           <div id="pref-cleanup-result" class="pref-desc" role="status"></div>
@@ -730,47 +719,12 @@ export function openPreferencesModal() {
     }
   });
 
-  const cleanupAssetsBtn = prefModalEl.querySelector(
-    "#pref-cleanup-assets-btn"
-  ) as HTMLButtonElement | null;
   const result = prefModalEl.querySelector<HTMLElement>("#pref-cleanup-result")!;
-  cleanupAssetsBtn?.addEventListener("click", async () => {
-    const before = getAssetCleanupContext?.();
-    const directory = before && cleanupDirectory(before);
-    if (!before || !directory) {
-      showToast("请先打开工作区或保存当前文档");
-      return;
-    }
-    if (before.hasDirtyTabs) {
-      showToast("请先保存所有已修改的文档，再整理图片");
-      return;
-    }
-    if (!await showAssetCleanupConfirmDialog(directory)) return;
-    // 不使用跨窗口共享的 typora_last_file；确认期间切换文档也不能误操作其他目录。
-    const current = getAssetCleanupContext?.();
-    if (!current || current.hasDirtyTabs || current.workspaceRoot !== before.workspaceRoot || current.filePath !== before.filePath) {
-      showToast("文档或工作区已变化，请重新确认");
-      return;
-    }
-    try {
-      cleanupAssetsBtn.disabled = true;
-      cleanupAssetsBtn.textContent = "正在整理…";
-      result.textContent = "正在扫描文件…";
-      const res = await invoke<{ removedCount: number; quarantinePath: string | null; failedCount: number }>(
-        "cleanup_orphan_assets", { currentFilePath: current.filePath, workspaceRoot: current.workspaceRoot }
-      );
-      const moved = res.removedCount ? `已隔离 ${res.removedCount} 张图片` : "没有移至隔离目录的图片";
-      const failed = res.failedCount ? `，${res.failedCount} 张处理失败` : "";
-      result.textContent = moved + failed + (res.quarantinePath ? `。恢复时请按原相对路径移回。隔离目录：${res.quarantinePath}` : "。");
-      showToast(moved + failed + "。详情见偏好设置。", res.failedCount ? "error" : "success");
-    } catch (err) {
-      result.textContent = `整理失败：${err}`;
-      showToast("图片整理失败，详情见偏好设置", "error");
-    } finally {
-      cleanupAssetsBtn.disabled = false;
-      cleanupAssetsBtn.textContent = "整理图片…";
-    }
-  });
+  const openImages = (quarantined: boolean) => {
+    openImageManager(quarantined, () => getAssetCleanupContext?.(), result);
+  };
+  prefModalEl.querySelector("#pref-cleanup-assets-btn")?.addEventListener("click", () => openImages(false));
+  prefModalEl.querySelector("#pref-restore-assets-btn")?.addEventListener("click", () => openImages(true));
 
   prefModalEl.querySelector("#pref-reset-btn")?.addEventListener("click", () => {
     updatePreferences({

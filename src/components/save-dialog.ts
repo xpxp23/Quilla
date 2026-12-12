@@ -141,15 +141,15 @@ export function showSaveConfirmDialog(options?: { fileName?: string }): Promise<
   });
 }
 
-export function showAssetCleanupConfirmDialog(directory: string): Promise<boolean> {
+export function showAssetCleanupConfirmDialog(directory: string, count: number): Promise<boolean> {
   return askConfirmation({
     id: "ty-cleanup-confirm-modal",
     title: "整理图片资源",
-    question: "将未检测到引用的图片移到隔离目录？",
-    description: `扫描范围：${directory}\n图片会保留在此目录下的 .quilla-quarantine/ 中。扫描只读取磁盘上的文档，请先保存其他窗口中的更改。`,
+    question: `将所选的 ${count} 张图片移到隔离区？`,
+    description: `扫描范围：${directory}\n将重新检查磁盘上的引用。请先保存其他窗口中的文档；工作区外的引用不会被检查。图片可从「偏好设置 → 隔离区」恢复。`,
     buttons: [
       { id: "cleanup-cancel", style: "btn-cancel", text: "取消", value: false },
-      { id: "cleanup-confirm", style: "btn-save", text: "移至隔离目录", value: true },
+      { id: "cleanup-confirm", style: "btn-save", text: "移至隔离区", value: true },
     ],
     cancel: false,
   });
