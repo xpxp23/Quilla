@@ -49,7 +49,8 @@ printf 'desktop=%s session=%s\n' "${XDG_CURRENT_DESKTOP:-}" "${XDG_SESSION_TYPE:
 - **代码与行为**：冻结依赖安装、TypeScript 检查和 Vite 生产构建；自动化回归包含编辑器增量重放、长文本、大小写路径和 CRLF。通过 Chromium 从应用入口测试异步保存、外部冲突、另存为、分屏、窗口创建失败和旧搜索响应；编辑器浏览器用例覆盖模拟 IME、表格、代码块、目录和剪贴板。
 - **原生文件操作**：在 Focal 链接环境运行 Rust 单元测试，覆盖原子替换失败保留文件、长文件名、Unix 软链接权限、资源隔离和扫描错误不移动图片；另外覆盖文件对话框取消和本机路径/URI 单次解码，共 7 项。
 - **体积变化**：相同依赖、相同 Vite 构建条件下，仅 Mermaid 延迟加载这一步，入口 JS 从约 2,149 kB 降至 1,458 kB（压缩后 619 → 449 kB）。这是构建产物体积，不是实机提速或内存降幅。
-- **旧系统边界**：JavaScriptCoreGTK 2.38.6 的模块语法验证能发现旧引擎无法解析的语法，不能代替完整 WebView 冒烟；ELF 通过也不代表 UKUI、Fcitx、显卡与文件管理器已实测。Windows 原生 WebView2、ARM64、旧龙芯仍待检。
+- **旧系统预检**：交付的 x86_64 测试包用 Ubuntu 20.04 系统库构建，ELF 最高需要 GLIBC_2.30，直接依赖 WebKitGTK 4.0 / libsoup 2.4；动态链接检查未发现缺失库或符号。63 个生产 JS 模块通过 JavaScriptCoreGTK 2.38.6 语法检查。解包、ABI 报告与 SHA-256 随附。
+- **未验证**：语法检查不能代替完整 WebView 冒烟；ELF 通过也不代表 UKUI、Fcitx、显卡与文件管理器已实测。Windows 原生 WebView2、ARM64、旧龙芯仍待检。
 
 ### 发布门槛与复测步骤
 
