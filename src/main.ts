@@ -467,24 +467,35 @@ class App {
     });
 
     // 监听系统双击 .md 文件热唤起与单实例转发事件 (Single-Instance IPC / macOS RunEvent::Opened)
-    listen<string>("quilla-open-external-file", async (event) => {
-      const extPath = event.payload;
-      if (extPath && typeof extPath === "string" && extPath.trim()) {
-        const cleanPath = extPath.trim();
-        const isDir = await invoke<boolean>("check_is_directory", { path: cleanPath }).catch(
-          () => false
-        );
-        if (isDir) {
-          await this.loadWorkspace(cleanPath).catch(() => {});
-          return;
+    const openExternal = async (path: string, restoreWorkspace = false) => {
+      if (typeof path !== "string" || !path.trim()) return;
+      const isDir = await invoke<boolean>("check_is_directory", { path }).catch(() => false);
+      if (isDir) {
+        await this.loadWorkspace(path).catch(() => {});
+        return;
+      }
+      if (restoreWorkspace) {
+        const lastWorkspace = localStorage.getItem("typora_last_workspace");
+        if (lastWorkspace) await this.loadWorkspace(lastWorkspace, true).catch(() => {});
+      }
+      await this.loadFile(path);
+      if (!this.currentWorkspaceRoot) {
+        const parentDir = path.replace(/[\\/][^\\/]+$/, "");
+        if (parentDir && parentDir !== path) {
+          await this.loadWorkspace(parentDir, true).catch(() => {});
         }
-        await this.loadFile(cleanPath);
-        if (!this.currentWorkspaceRoot) {
-          const parentDir = cleanPath.replace(/[\\/][^\\/]+$/, "");
-          if (parentDir && parentDir !== cleanPath) {
-            await this.loadWorkspace(parentDir, true).catch(() => {});
-          }
-        }
+      }
+    };
+    // Serialize multi-selection, including launches received during initial loading.
+    // Starting two reads concurrently makes the latest-read guard discard a valid open.
+    let releaseExternal!: () => void;
+    let externalTail = new Promise<void>((resolve) => { releaseExternal = resolve; });
+    await listen<string | string[]>("quilla-open-external-file", (event) => {
+      const paths = Array.isArray(event.payload) ? event.payload : [event.payload];
+      for (const path of paths) {
+        externalTail = externalTail.then(() => openExternal(path)).catch((error) => {
+          console.warn("打开外部文件失败:", error);
+        });
       }
     }).catch(() => {});
 
@@ -811,7 +822,7 @@ class App {
     });
 
     const isNewWin = await invoke<boolean>("is_blank_new_window").catch(() => false);
-    const cliFile = await invoke<string | null>("get_cli_open_file").catch(() => null);
+    const cliFiles = await invoke<string[]>("get_cli_open_files").catch(() => []);
 
     const urlParams = new URLSearchParams(window.location.search);
     const urlTransfer = urlParams.get("transfer");
@@ -849,25 +860,12 @@ class App {
           console.warn("解析跨窗口标签迁移数据失败:", e);
         }
       }
-    } else if (cliFile || urlOpen) {
-      const target = cliFile || urlOpen!;
-      const isDir = await invoke<boolean>("check_is_directory", { path: target }).catch(
-        () => false
-      );
-      if (isDir) {
-        await this.loadWorkspace(target).catch(() => {});
-      } else {
-        const lastWorkspace = localStorage.getItem("typora_last_workspace");
-        if (lastWorkspace) {
-          await this.loadWorkspace(lastWorkspace, true).catch(() => {});
-        }
-        await this.loadFile(target);
-        if (!this.currentWorkspaceRoot) {
-          const parentDir = target.replace(/[\\/][^\\/]+$/, "");
-          if (parentDir && parentDir !== target) {
-            await this.loadWorkspace(parentDir, true).catch(() => {});
-          }
-        }
+    } else if (cliFiles.length || urlOpen) {
+      const targets = cliFiles.length ? cliFiles : [urlOpen!];
+      for (const [index, path] of targets.entries()) {
+        await openExternal(path, index === 0).catch((error) => {
+          console.warn("打开启动文件失败:", error);
+        });
       }
     } else if (isNewWin || urlNew === "1") {
       const active = this.tabsManager?.getActiveTab();
@@ -911,6 +909,7 @@ class App {
       }
     }
 
+    releaseExternal();
     // 刷新侧边栏标签云
     this.refreshSidebarTags();
 
@@ -919,7 +918,7 @@ class App {
       isNewWin ||
       urlNew === "1" ||
       Boolean(urlTransfer) ||
-      Boolean(cliFile) ||
+      cliFiles.length > 0 ||
       Boolean(urlOpen);
 
     if (!isExplicitSpawn) {
