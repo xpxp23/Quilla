@@ -694,4 +694,5 @@ try {
   await testServer.close();
 }
 
+await import("../tests/mermaid-runtime.mjs");
 console.log("=== Quilla automated tests passed ===");
