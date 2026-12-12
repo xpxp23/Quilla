@@ -688,7 +688,7 @@ export function buildDocStructure(doc: Text, state?: EditorState): DocStructure 
     headings[i].endLine = secEnd;
   }
 
-  const headingsSignature = headings.map((h) => `${h.level}:${h.line}:${h.text}`).join("|");
+  const headingsSignature = headingSignature(headings);
 
   return {
     frontMatterEndLine,
@@ -707,6 +707,14 @@ export function buildDocStructure(doc: Text, state?: EditorState): DocStructure 
     codeLineSet,
   };
 }
+
+function headingSignature(headings: HeadingEntry[]): string {
+  return headings.map((h) => `${h.level}:${h.line}:${h.text}`).join("|");
+}
+
+// 仅优化列首、同级的纯文本 ATX 标题。格式符、引用、空标题等仍按全文重新解析。
+// 独占一行的 ^id 可能引用前一行标题生成预览，有块锚点时也必须回退。
+const plainHeading = /^(#{1,6})[ \t]([a-zA-Z0-9 \t\u3000-\u30ff\u3400-\u9fff\uff01-\uffef]+)$/;
 
 function isStructuralLineText(text: string): boolean {
   const t = text.trim();
@@ -762,6 +770,7 @@ export const docStructureField = StateField.define<DocStructure>({
     let rangeCount = 0;
     let pivotLineA = 0;
     const changedCode = new Set<CodeFenceRange>();
+    const renamedHeadings = new Map<number, string>();
 
     tr.changes.iterChangedRanges((fromA, toA, fromB, toB) => {
       rangeCount++;
@@ -787,11 +796,23 @@ export const docStructureField = StateField.define<DocStructure>({
         return;
       }
 
+      const singleLine = deltaLines === 0 &&
+        lineAStart.number === lineAEnd.number && lineBStart.number === lineBEnd.number;
+      if (singleLine && lineAStart.text.startsWith("#") && value.blockAnchors.length === 0) {
+        const before = plainHeading.exec(lineAStart.text);
+        const after = plainHeading.exec(lineBStart.text);
+        const title = after?.[2].trim();
+        // 必须是解析缓存中的真实标题，不能把代码围栏内的 # 文本当成标题。
+        if (before && after && title && before[1] === after[1] &&
+            fromA >= lineAStart.from + before[1].length + 1 &&
+            value.headings.some((h) => h.line === lineAStart.number && h.level === before[1].length)) {
+          renamedHeadings.set(lineAStart.number, title);
+          return;
+        }
+      }
+
       // 若是代码块内部单行打字 (deltaLines === 0) 且不触碰首尾围栏行与 ```/~~~，允许直接走 O(K) mapPos 快速通道 (瓶颈 3 修复)
-      const isPureInteriorCodeEdit =
-        deltaLines === 0 &&
-        lineAStart.number === lineAEnd.number &&
-        lineBStart.number === lineBEnd.number &&
+      const isPureInteriorCodeEdit = singleLine &&
         !/^\s*(?:>\s*)*(`{3,}|~{3,})/.test(tr.startState.doc.line(lineAStart.number).text) &&
         !/^\s*(?:>\s*)*(`{3,}|~{3,})/.test(tr.state.doc.line(lineBStart.number).text);
 
@@ -825,8 +846,15 @@ export const docStructureField = StateField.define<DocStructure>({
 
     if (canIncrementalShift && rangeCount > 0) {
       if (deltaLines === 0) {
+        const headings = value.headings.length === 0 ? value.headings : value.headings.map((h) => ({
+          ...h,
+          text: renamedHeadings.get(h.line) ?? h.text,
+          from: tr.changes.mapPos(h.from),
+        }));
         return {
           ...value,
+          headings,
+          headingsSignature: renamedHeadings.size ? headingSignature(headings) : value.headingsSignature,
           // 格式化和复制直接读取 codeText；只映射坐标会把最近的编辑覆盖成旧值。
           codeRanges: changedCode.size === 0 ? value.codeRanges : value.codeRanges.map((cr) => {
             if (!changedCode.has(cr)) return cr;
@@ -857,13 +885,6 @@ export const docStructureField = StateField.define<DocStructure>({
                   ...t,
                   from: tr.changes.mapPos(t.from),
                   to: tr.changes.mapPos(t.to),
-                })),
-          headings:
-            value.headings.length === 0
-              ? value.headings
-              : value.headings.map((h) => ({
-                  ...h,
-                  from: tr.changes.mapPos(h.from),
                 })),
           blockAnchors:
             value.blockAnchors.length === 0
@@ -896,7 +917,7 @@ export const docStructureField = StateField.define<DocStructure>({
       const headingsSignature =
         shiftedHeadings.length === 0
           ? value.headingsSignature
-          : shiftedHeadings.map((h) => `${h.level}:${h.line}:${h.text}`).join("|");
+          : headingSignature(shiftedHeadings);
 
       return {
         ...value,
