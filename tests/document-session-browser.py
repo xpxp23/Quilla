@@ -11,7 +11,7 @@ STUB = r"""
 () => {
   window.fixture = {
     contents: {"/home/k/Note.md": "First\r\nFirst", "/home/k/note.md": "Second"},
-    nextOpen: "", nextSaveAs: "", writes: [], pending: [], spawns: [],
+    nextOpen: "", picker: null, writes: [], pending: [], spawns: [],
     events: {},
   };
   const f = window.fixture;
@@ -20,7 +20,7 @@ STUB = r"""
     invoke: async (command, args) => {
       switch (command) {
         case "select_open_file_path": return f.nextOpen;
-        case "select_save_file_path": return f.nextSaveAs;
+        case "select_save_file_path": return new Promise(resolve => f.picker = resolve);
         case "get_cli_open_file": return null;
         case "check_is_directory": return false;
         case "read_file_content": return f.contents[args.path] ?? "";
@@ -105,6 +105,33 @@ def test_app(page):
     field.clear()
     page.evaluate("fixture.search([{file: '/home/k/late.md', line: 1, text: 'anything'}])")
     expect(page.locator("#workspace-search-results .search-result-item")).to_have_count(0)
+
+    page.locator(".doc-tab-title").get_by_text("Note.md", exact=True).click()
+    press(page, "Control+Shift+s")
+    page.wait_for_function("typeof fixture.picker === 'function'")
+    page.locator(".doc-tab-title").get_by_text("note.md", exact=True).click()
+    page.evaluate("fixture.picker('/home/k/Copied.md')")
+    page.wait_for_function("fixture.pending.length === 1")
+    assert page.evaluate("fixture.writes[2].content") == "First\r\nFirst alpha later"
+    page.evaluate("fixture.pending.shift()()")
+    expect(page.locator(".doc-tab-title").get_by_text("Copied.md", exact=True)).to_be_visible()
+    expect(page.locator(".doc-tab-item.active .doc-tab-title")).to_have_text("note.md")
+
+    # Edit the other tab in the right pane and then activate it on the left:
+    # the right pane's callbacks must not bleed into the primary editor.
+    page.locator(".doc-tab-item", has_text="Copied.md").locator(".doc-tab-split-open").click()
+    secondary = page.locator("#write-secondary .cm-content")
+    expect(secondary).to_contain_text("First alpha later")
+    secondary.click()
+    press(page, "Control+End")
+    page.keyboard.insert_text(" split")
+    page.locator(".doc-tab-title").get_by_text("Copied.md", exact=True).click()
+    expect(write).to_contain_text("First alpha later split")
+    expect(page.locator("#footer-save-status")).to_have_text("● 未保存")
+    press(page, "Control+End")
+    page.keyboard.insert_text(" left")
+    expect(page.locator("#footer-save-status")).to_have_text("● 未保存")
+    expect(write).to_contain_text("split left")
 
 
 if __name__ == "__main__":

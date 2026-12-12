@@ -664,7 +664,34 @@ console.log("=== Quilla (羽墨) v0.15.0 自动化回归与架构完整性验证
     );
   }
 
-  console.log("✓ [7/7] v0.15.0 Windows 防假死与银河麒麟 V10 SP1 / V11 2503 全链路验证通过");
+  console.log("✓ [7/7] Windows 与银河麒麟兼容性源码检查通过（不是原生桌面验收）");
 }
 
-console.log("=== ALL TESTS PASSED (100%) ===");
+// Use Vite's own module resolver so behavioral tests use the same TypeScript
+// and CodeMirror dependency graph as the application.
+const { createServer } = await import("vite");
+const testServer = await createServer({
+  root: rootDir,
+  optimizeDeps: { noDiscovery: true, include: [] },
+  server: { middlewareMode: true, watch: null, hmr: false },
+  appType: "custom",
+});
+try {
+  const { runEditorCoreTests } = await testServer.ssrLoadModule("/tests/editor-core.test.ts");
+  await runEditorCoreTests();
+  const { pathKey, isPathWithin } = await testServer.ssrLoadModule("/src/utils/path-key.ts");
+  const { preserveDocumentEol, documentTextMatches } =
+    await testServer.ssrLoadModule("/src/utils/document-text.ts");
+  assert.notEqual(pathKey("/home/k/Note.md", false), pathKey("/home/k/note.md", false));
+  assert.notEqual(pathKey("/home/k/a\\b.md", false), pathKey("/home/k/a/b.md", false));
+  assert.equal(pathKey("E:\\Folder\\Note.md", true), pathKey("e:/folder/note.md", true));
+  assert.equal(isPathWithin("/home/k/docs2/a.md", "/home/k/docs"), false);
+  assert.equal(isPathWithin("/home/k/docs/a.md", "/home/k/docs/"), true);
+  assert.equal(documentTextMatches("a\nb", "a\r\nb"), true);
+  assert.equal(preserveDocumentEol("a\nb\nc", "a\r\nb"), "a\r\nb\r\nc");
+  console.log("✓ 编辑器多范围增量、长文本、路径大小写、CRLF 行为测试通过");
+} finally {
+  await testServer.close();
+}
+
+console.log("=== Quilla automated tests passed ===");
