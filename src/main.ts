@@ -352,6 +352,7 @@ class App {
       onOpenFileRequest: (filePath) => {
         this.loadFile(filePath);
       },
+      onOpenWorkspaceRequest: (folderPath) => { void this.loadWorkspace(folderPath); },
       onSaveTabRequest: async (tab) => {
         if (this.tabsManager && tab.id !== this.tabsManager.getActiveTab()?.id) {
           this.tabsManager.activateTab(tab.id);
@@ -2165,16 +2166,21 @@ ${bodyHtml}
     resultsContainer.innerHTML = `<div class="search-status-hint">搜索中...</div>`;
     metaEl?.classList.add("hidden");
 
+    const workspaceRoot = this.currentWorkspaceRoot;
     try {
-      const matches: Array<{ file: string; line: number; text: string }> = await invoke(
+      const matches = await invoke<Array<{ file: string; line: number; text: string }>>(
         "search_workspace_content",
         { keyword, caseSensitive: this.searchCaseSensitive }
-      );
+      ).catch((error) => {
+        if (workspaceRoot) throw error;
+        return [];
+      });
       if (seq !== this.searchSequence) return;
       resultsContainer.innerHTML = "";
       if (matches.length === 0) {
         // 若未打开工作区但在当前文档中有匹配，展示当前文档内匹配行（支持多分词与 #标签 组合匹配）
         const localDoc = this.editorView?.state.doc;
+        let localTotal = 0;
         const localHits: Array<{ line: number; text: string }> = [];
         if (localDoc) {
           const terms = (this.searchCaseSensitive ? keyword : keyword.toLowerCase())
@@ -2184,7 +2190,8 @@ ${bodyHtml}
             const lText = localDoc.line(i).text;
             const hay = this.searchCaseSensitive ? lText : lText.toLowerCase();
             if (terms.every((t) => hay.includes(t))) {
-              localHits.push({ line: i, text: lText.trim() });
+              localTotal++;
+              if (localHits.length < 500) localHits.push({ line: i, text: lText.trim() });
             }
           }
         }
@@ -2193,7 +2200,9 @@ ${bodyHtml}
           return;
         }
         if (metaEl) {
-          metaEl.textContent = `当前文档内共 ${localHits.length} 处匹配`;
+          metaEl.textContent = localTotal > localHits.length
+            ? `当前文档 ${localTotal} 处匹配，显示前 ${localHits.length} 处`
+            : `当前文档内共 ${localTotal} 处匹配`;
           metaEl.classList.remove("hidden");
         }
         localHits.forEach((h) => {
@@ -2204,7 +2213,7 @@ ${bodyHtml}
             <div class="search-result-text"><span class="search-result-line">L${h.line}</span> ${this.highlightKeywordHtml(h.text, keyword)}</div>
           `;
           item.addEventListener("click", () => {
-            if (this.editorView) {
+            if (this.editorView && this.editorView.state.doc === localDoc) {
               pulseSearchMatch(this.editorView, h.line, keyword.split(/\s+/)[0] || keyword);
             }
           });
@@ -2242,7 +2251,7 @@ ${bodyHtml}
       });
     } catch {
       if (seq !== this.searchSequence) return;
-      resultsContainer.innerHTML = `<div class="search-status-hint">请先打开工作区文件夹</div>`;
+      resultsContainer.innerHTML = `<div class="search-status-hint">搜索未完成，请重试</div>`;
     }
   }
 

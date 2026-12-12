@@ -676,15 +676,14 @@ pub async fn search_workspace_content(
     window: tauri::Window,
     state: State<'_, AppState>,
 ) -> Result<Vec<SearchMatch>, String> {
-    if let Some(root) = resolve_window_workspace(&window, &state) {
-        Ok(state.workspace_index.search_workspace_indexed(
-            root,
-            &keyword,
-            case_sensitive.unwrap_or(false),
-        ))
-    } else {
-        Err("当前未设置工作区目录".to_string())
-    }
+    let root = resolve_window_workspace(&window, &state)
+        .ok_or_else(|| "当前未设置工作区目录".to_string())?;
+    let index = state.workspace_index.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        index.search_workspace_indexed(root, &keyword, case_sensitive.unwrap_or(false))
+    })
+    .await
+    .map_err(|err| format!("工作区搜索失败: {}", err))
 }
 
 #[tauri::command]

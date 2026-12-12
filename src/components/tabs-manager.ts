@@ -43,6 +43,7 @@ export interface TabsManagerCallbacks {
   onTabCloseConfirm: (tab: DocumentTab) => Promise<"save" | "discard" | "cancel">;
   onNewBlankTabRequest: () => void;
   onOpenFileRequest: (filePath: string) => void;
+  onOpenWorkspaceRequest?: (folderPath: string) => void;
   onSaveTabRequest?: (tab: DocumentTab) => Promise<void>;
   onSaveTabAsRequest?: (tab: DocumentTab) => Promise<void>;
   onOpenInNewWindowRequest?: (tab: DocumentTab) => Promise<void>;
@@ -1014,6 +1015,7 @@ export class TabsManager {
         }
       },
       onOpenFile: (filePath) => this.callbacks.onOpenFileRequest(filePath),
+      onOpenWorkspace: (folderPath) => this.callbacks.onOpenWorkspaceRequest?.(folderPath),
     });
 
     if (secTab) {
