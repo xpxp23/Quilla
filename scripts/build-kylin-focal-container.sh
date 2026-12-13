@@ -36,6 +36,7 @@ apt-get install -y --no-install-recommends \
   libatk1.0-dev \
   libwebkit2gtk-4.0-dev \
   libjavascriptcoregtk-4.0-dev \
+  libjavascriptcoregtk-4.0-bin \
   libsoup2.4-dev \
   xdg-utils \
   desktop-file-utils \
@@ -53,4 +54,11 @@ ldd --version | head -n1 || true
 
 # The host prepares dist/. Do not reuse a host target dir with a different libc.
 export CARGO_TARGET_DIR=/tmp/quilla-focal-target
+# Use the same parser and shared libraries as the intended GTK runtime.
+jsc scripts/verify-webkit-syntax.js -- dist/assets/*.js
+cargo test --manifest-path src-tauri/Cargo.toml --locked --lib
 bash scripts/build-kylin-native.sh
+ldd -r "$CARGO_TARGET_DIR/release/quilla" >dist-kylin/ldd-report.txt 2>&1
+if grep -E 'not found|undefined symbol' dist-kylin/ldd-report.txt; then
+  exit 1
+fi

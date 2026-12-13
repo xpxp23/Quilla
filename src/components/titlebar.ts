@@ -237,11 +237,22 @@ export function initTitlebar(callbacks?: { onClose?: () => void }) {
   });
 }
 
+type DesktopWindow = Window & {
+  __TAURI__?: { window?: { appWindow?: { setTitle(title: string): Promise<void> } } };
+};
+
+let lastTitle: string | undefined;
+
 export function updateWindowTitle(fileName: string, isModified: boolean) {
   const titleElem = document.getElementById("title-text");
   const text = `${isModified ? "● " : ""}${fileName} - Quilla`;
+  if (lastTitle === text) return;
+  lastTitle = text;
   if (titleElem) {
     titleElem.textContent = text;
   }
   document.title = text;
+  // Alt+Tab and UKUI group windows by the native title, independently of the DOM.
+  const appWindow = (window as DesktopWindow).__TAURI__?.window?.appWindow;
+  if (appWindow?.setTitle) void appWindow.setTitle(text).catch(() => {});
 }

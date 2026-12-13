@@ -1,5 +1,7 @@
 # Quilla (羽墨) v0.15.0 🖋️
 
+本地重构预览见 [Windows 与银河麒麟桌面 V10 SP1 使用及验收说明](docs/desktop-refactor.zh-CN.md)。已有会话会自动恢复，也可在左上角主菜单选择“从模板新建…”打开新首页。
+
 > **轻巧灵动，落墨成章** —— 基于 Rust + Tauri v1.8 + CodeMirror 6 Lezer AST 打造的高性能现代化所见即所得（WYSIWYG）Markdown 编辑器与本地双链知识库工作台。
 
 ---

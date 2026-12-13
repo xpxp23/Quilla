@@ -384,7 +384,6 @@ pub fn run() {
     }
 
     let app_state = AppState {
-        current_workspace: Mutex::new(None),
         window_workspaces: Mutex::new(HashMap::new()),
         initial_files: Mutex::new(Some(cli_paths)),
         is_new_window: Mutex::new(is_new_window),

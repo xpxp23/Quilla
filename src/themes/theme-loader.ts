@@ -260,6 +260,8 @@ export class ThemeLoader {
     const savedMode = readStorage(STORAGE_MODE);
     if (savedMode === "system" || savedMode === "manual") {
       this.mode = savedMode;
+    } else if (!savedTheme) {
+      this.mode = "system";
     }
     const savedPair = readStorage(STORAGE_PAIR);
     if (savedPair === "ink-paper" || savedPair === "sea-celadon") {

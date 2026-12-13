@@ -531,8 +531,6 @@ export class TabsManager {
     replaceCurrentIfCleanUntitled: boolean = true
   ): DocumentTab {
     const primaryView = this.callbacks.getPrimaryView()!;
-    this.snapshotActiveTabState();
-
     const normTarget = pathKey(filePath);
     const existing = this.tabs.find(
       (t) => t.filePath && pathKey(t.filePath) === normTarget
@@ -543,6 +541,7 @@ export class TabsManager {
     }
 
     const active = this.getActiveTab();
+    if (active && !active.filePath && replaceCurrentIfCleanUntitled) this.flushTabEdits(active);
     if (
       replaceCurrentIfCleanUntitled &&
       active &&
@@ -559,6 +558,7 @@ export class TabsManager {
       active.editorState = createEditorStateForView(primaryView, content);
       this.applyTabToPrimaryView(active);
       this.renderTabs();
+      this.callbacks.onActiveTabChanged(active);
       return active;
     }
 
@@ -579,8 +579,6 @@ export class TabsManager {
 
   public createNewBlankTab(initialText: string = ""): DocumentTab {
     const primaryView = this.callbacks.getPrimaryView()!;
-    this.snapshotActiveTabState();
-
     const untitledCount = this.tabs.filter((t) => !t.filePath).length;
     const title = untitledCount === 0 ? "未命名.md" : `未命名-${untitledCount + 1}.md`;
 
@@ -734,59 +732,41 @@ export class TabsManager {
     this.renderTabs();
   }
 
-  /**
-   * 跨窗口状态总线同步：当其他窗口保存了某个文件时，自动更新当前窗口内同路径标签页的基准内容
-   */
-  public syncExternalFileSaved(filePath: string, newContent: string) {
-    const primaryView = this.callbacks.getPrimaryView();
-    if (!primaryView) return;
-    const normTarget = pathKey(filePath);
+  /** Apply a verified disk revision to one clean tab, preserving view and undo state. */
+  public applyDiskRevision(tab: DocumentTab, disk: string) {
+    const primary = this.callbacks.getPrimaryView();
+    const newContent = disk.replace(/\r\n?/g, "\n");
+    const replace = (state: EditorState) => {
+      const diff = computeMinimalTextDiff(state.doc.toString(), newContent);
+      if (!diff) return null;
+      const changes = state.changes(diff);
+      return state.update({
+        changes,
+        selection: state.selection.map(changes),
+        annotations: Transaction.addToHistory.of(false),
+      });
+    };
+    const update = (view: EditorView) => {
+      const tr = replace(view.state);
+      if (!tr) return;
+      const top = view.scrollDOM.scrollTop;
+      view.dispatch(tr);
+      view.scrollDOM.scrollTop = top;
+    };
 
-    for (const tab of this.tabs) {
-      if (!tab.filePath || pathKey(tab.filePath) !== normTarget) {
-        continue;
-      }
-      this.flushTabEdits(tab);
-      const currentContent = this.getTabDocument(tab).toString();
-      if (documentTextMatches(currentContent, tab.savedContent)) {
-        tab.savedContent = newContent;
-        if (tab.id === this.activeTabId) {
-          const curPrimaryDoc = primaryView.state.doc.toString();
-          if (curPrimaryDoc !== newContent) {
-            const prevScroll = primaryView.scrollDOM.scrollTop;
-            const prevHead = Math.min(primaryView.state.selection.main.head, newContent.length);
-            primaryView.dispatch({
-              changes: { from: 0, to: curPrimaryDoc.length, insert: newContent },
-              selection: { anchor: prevHead },
-            });
-            primaryView.scrollDOM.scrollTop = prevScroll;
-            tab.editorState = primaryView.state;
-          }
-        } else if (tab.editorState.doc.toString() !== newContent) {
-          tab.editorState = createEditorStateForView(primaryView, newContent);
-        }
-
-        if (this.splitActive && this.secondaryView && tab.id === this.secondaryTabId) {
-          const curSecDoc = this.secondaryView.state.doc.toString();
-          if (curSecDoc !== newContent) {
-            const prevSecScroll = this.secondaryView.scrollDOM.scrollTop;
-            const prevSecHead = Math.min(
-              this.secondaryView.state.selection.main.head,
-              newContent.length
-            );
-            this.secondaryView.dispatch({
-              changes: { from: 0, to: curSecDoc.length, insert: newContent },
-              selection: { anchor: prevSecHead },
-            });
-            this.secondaryView.scrollDOM.scrollTop = prevSecScroll;
-          }
-        }
-      } else {
-        if (documentTextMatches(currentContent, newContent)) tab.savedContent = newContent;
-        tab.isModified = !documentTextMatches(currentContent, newContent);
-      }
+    const wasDirty = tab.isModified;
+    tab.savedContent = disk;
+    tab.isModified = false;
+    if (primary && tab.id === this.activeTabId) {
+      update(primary);
+      tab.editorState = primary.state;
+    } else {
+      tab.editorState = replace(tab.editorState)?.state ?? tab.editorState;
     }
-    this.renderTabs();
+    if (this.splitActive && this.secondaryView && tab.id === this.secondaryTabId) {
+      update(this.secondaryView);
+    }
+    if (wasDirty) this.renderTabs();
   }
 
   public async closeOtherTabs(keepTabId: string) {
@@ -886,7 +866,8 @@ export class TabsManager {
       const normTab = pathKey(tab.filePath);
       if (normTab === normDel || normTab.startsWith(normDel + "/")) {
         tab.filePath = null;
-        tab.isModified = true;
+        tab.savedContent = "";
+        tab.isModified = this.getTabDocument(tab).length > 0;
         if (primaryView && tab.id === this.activeTabId) {
           setViewDocumentPath(primaryView, null);
         }

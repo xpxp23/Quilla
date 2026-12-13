@@ -10,6 +10,7 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "test": "node scripts/run-tests.mjs",
+    "test:browser": "node scripts/test-browser.mjs",
     "build:kylin": "bash scripts/build-kylin-linux.sh",
     "build:kylin-v11": "bash scripts/build-kylin-v11.sh",
     "package:kylin-deb": "bash scripts/package-kylin-deb.sh",

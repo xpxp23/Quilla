@@ -1,0 +1,2 @@
+# Scripts run directly or through Docker bind mounts on Windows checkouts.
+*.sh text eol=lf

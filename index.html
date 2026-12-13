@@ -21,6 +21,10 @@
       </button>
       <span class="title-text" id="title-text" data-tauri-drag-region>未命名.md - Quilla</span>
     </div>
+    <button type="button" id="w-quick-open" title="快速打开文件 (Ctrl+P)">
+      <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.8" stroke-linecap="round"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></svg>
+      <span>快速打开</span><kbd>Ctrl P</kbd>
+    </button>
     <div id="w-traffic-lights">
       <button type="button" class="toolbar-icon btn" id="w-graph-btn" title="双链知识图谱 (Ctrl+G)">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -68,17 +72,17 @@
     <!-- 2. 侧边栏 (顶部标签条 + 内容视图 + 底部操作栏 + 边缘拖拽把手) -->
     <aside id="typora-sidebar">
       <!-- 2.1 顶部标签切换栏 (Files / Outline / Search) -->
-      <div class="info-panel-tab-wrapper">
-        <div class="info-panel-tab active" id="tab-files" title="文件库">
+      <div class="info-panel-tab-wrapper" role="tablist" aria-label="侧边栏">
+        <div class="info-panel-tab active" id="tab-files" role="tab" aria-controls="panel-files" aria-selected="true" tabindex="0" title="文件库">
           <div class="info-panel-tab-title">文件</div>
           <div class="info-panel-tab-border"></div>
         </div>
-        <div class="info-panel-tab" id="tab-outline" title="大纲目录 (支持多选、右键点选转换与拖拽重排)">
+        <div class="info-panel-tab" id="tab-outline" role="tab" aria-controls="panel-outline" aria-selected="false" tabindex="-1" title="大纲目录 (支持多选、右键点选转换与拖拽重排)">
           <div class="info-panel-tab-title">大纲</div>
           <div class="info-panel-tab-border"></div>
         </div>
-        <div class="info-panel-tab" id="tab-search" title="全文搜索与 #标签 聚合">
-          <div class="info-panel-tab-title">搜索 · 标签</div>
+        <div class="info-panel-tab" id="tab-search" role="tab" aria-controls="panel-search" aria-selected="false" tabindex="-1" title="全文搜索与 #标签 聚合">
+          <div class="info-panel-tab-title">搜索</div>
           <div class="info-panel-tab-border"></div>
         </div>
       </div>
@@ -86,17 +90,23 @@
       <!-- 2.2 核心内容面板 -->
       <div class="sidebar-content" id="sidebar-content">
         <!-- 2.2.1 文件库面板 (树状目录 / 空状态卡片) -->
-        <div id="panel-files" class="panel-view active">
+        <div id="panel-files" role="tabpanel" aria-labelledby="tab-files" class="panel-view active">
           <!-- 未打开工作区时的空状态卡片 -->
           <div id="sidebar-empty-state" class="sidebar-empty-state">
-            <div class="empty-state-icon">
-              <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
-                <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+            <button type="button" id="open-folder-empty-btn" class="folder-entry">
+              <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round">
+                <path d="M3 18V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v2M3 19l3-8h16l-3 9H4Z"/>
               </svg>
+              打开文件夹
+            </button>
+            <div class="recent-heading"><span>最近打开</span><button type="button" id="recent-clear" title="仅清空最近记录，保留本地文件" hidden>清空记录</button></div>
+            <div id="sidebar-recent"></div>
+            <div class="recent-empty">
+              <svg aria-hidden="true" width="29" height="29" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.35" stroke-linejoin="round" stroke-linecap="round">
+                <path d="M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v5l3 2"/>
+              </svg>
+              最近打开的文件会显示在这里
             </div>
-            <div class="empty-state-title">未打开文件夹</div>
-            <div class="empty-state-desc">打开包含 Markdown 的工作区以启用文件库与 [[双链]] 知识库</div>
-            <button type="button" id="open-folder-empty-btn" class="ty-btn-primary">打开文件夹...</button>
           </div>
 
           <!-- 已打开工作区时的顶部操作栏与文件树 -->
@@ -153,7 +163,7 @@
         </div>
 
         <!-- 2.2.2 大纲视图 -->
-        <div id="panel-outline" class="panel-view">
+        <div id="panel-outline" role="tabpanel" aria-labelledby="tab-outline" class="panel-view">
           <div class="outline-filter-bar">
             <input type="text" id="outline-search-input" class="outline-search-input" placeholder="筛选章节标题 (Ctrl+点击多选)..." autocomplete="off" spellcheck="false" />
             <button type="button" id="outline-toggle-all-btn" class="sidebar-icon-btn" title="全部展开 / 折叠子章节">
@@ -167,17 +177,24 @@
         </div>
 
         <!-- 2.2.3 全文搜索与标签面板 -->
-        <div id="panel-search" class="panel-view">
+        <div id="panel-search" role="tabpanel" aria-labelledby="tab-search" class="panel-view">
+          <div class="search-scope-bar">
+            <label for="search-scope">搜索范围</label>
+            <select id="search-scope">
+              <option value="workspace">工作区</option>
+              <option value="document">当前文档</option>
+            </select>
+          </div>
           <div class="search-input-wrapper">
             <svg class="search-input-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <circle cx="11" cy="11" r="8"></circle>
               <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
             </svg>
-            <input type="text" id="workspace-search-input" placeholder="搜索全文或输入 #标签..." autocomplete="off" spellcheck="false" />
-            <button type="button" id="workspace-search-case-btn" class="search-case-toggle-btn" title="区分大小写">Aa</button>
+            <input type="text" id="workspace-search-input" aria-label="搜索全文或标签" placeholder="搜索文字或 #标签" autocomplete="off" spellcheck="false" />
+            <button type="button" id="workspace-search-case-btn" aria-pressed="false" class="search-case-toggle-btn" title="区分大小写">Aa</button>
           </div>
           <div id="workspace-tags-cloud" class="workspace-tags-cloud hidden"></div>
-          <div id="workspace-search-meta" class="workspace-search-meta hidden"></div>
+          <div id="workspace-search-meta" role="status" class="workspace-search-meta hidden"></div>
           <div id="workspace-search-results" class="workspace-search-results"></div>
         </div>
       </div>
@@ -190,7 +207,7 @@
         </button>
         <button type="button" id="sidebar-footer-open-folder" class="sidebar-footer-btn text-btn" title="打开或更换工作区文件夹">
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
-          <span>打开文件夹...</span>
+          <span>打开文件夹</span>
         </button>
       </div>
     </aside>
@@ -217,6 +234,40 @@
       <div id="editor-split-container" class="editor-split-container">
         <div id="write-wrapper" class="editor-split-pane primary-pane">
           <div id="write" class="write"></div>
+          <section id="start-page" aria-labelledby="start-heading" hidden>
+            <div class="start-inner">
+              <div class="start-brand">
+                <svg class="start-landscape" aria-hidden="true" viewBox="0 0 400 120" fill="none">
+                  <defs>
+                    <linearGradient id="ridge" x1="0" x2="0" y1="0" y2="1">
+                      <stop stop-color="currentColor" stop-opacity=".46"/>
+                      <stop offset="1" stop-color="currentColor" stop-opacity="0"/>
+                    </linearGradient>
+                  </defs>
+                  <circle cx="292" cy="34" r="17" fill="var(--quote-border-color)" opacity=".74"/>
+                  <path fill="url(#ridge)" opacity=".5" d="M7 103 64 76 86 71 101 62 133 62 158 47 182 53 207 37 221 42 233 37 249 50 268 51 308 74 352 83 392 105Z"/>
+                  <path fill="url(#ridge)" d="M27 114 74 88 87 88 114 69 133 75 157 64 194 77 205 75 240 89 309 69 336 46 360 62 378 65 400 84V117Z"/>
+                  <path fill="url(#ridge)" d="M102 117 163 104 186 97 228 96 262 82 273 85 307 70 335 77 356 65 373 72 400 76V120Z"/>
+                  <path d="m113 35 6 2 5 5q2-7 10-10m13-9 6 3q2-5 7-5m-12 19 6 3q1-4 8-6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+                  <path d="M62 106h155m-70 6h46m53-3h102m-135-6h73" stroke="currentColor" opacity=".19"/>
+                </svg>
+                <h1 id="start-heading">羽墨 <span>Quilla</span></h1>
+                <p>本地 Markdown 编辑器</p>
+              </div>
+              <div class="starter-actions">
+                <button id="start-new" type="button">
+                  <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 20l4-1 13-13-3-3L5 16Zm11-14 3 3M13 20h8"/></svg>
+                  新建文档<kbd>Ctrl N</kbd>
+                </button>
+                <button id="start-open" type="button">
+                  <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 18V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v2M3 19l3-8h16l-3 9H4Z"/></svg>
+                  打开文件<kbd>Ctrl O</kbd>
+                </button>
+              </div>
+              <h2>从模板开始</h2>
+              <div id="starter-templates"></div>
+            </div>
+          </section>
         </div>
 
         <div id="split-resizer" class="split-resizer hidden" title="拖拽调节左右分屏宽度 (双击重置 50%)"></div>

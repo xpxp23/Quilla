@@ -1,3 +1,4 @@
+mod workspace;
 use crate::buffer::{DocumentBuffer, HeadingItem, TextDelta};
 use crate::safe_io::{DraftSnapshotRecord, HistorySnapshotRecord, SafeIO};
 use crate::search::{
@@ -104,7 +105,6 @@ mod dialog_tests {
 
 #[derive(Default)]
 pub struct AppState {
-    pub current_workspace: Mutex<Option<String>>,
     pub window_workspaces: Mutex<HashMap<String, String>>,
     pub initial_files: Mutex<Option<Vec<String>>>,
     pub is_new_window: Mutex<bool>,
@@ -277,7 +277,6 @@ pub async fn save_file_content(
     window: tauri::Window,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    state.workspace_watcher.mark_self_save();
     let path_for_io = path.clone();
     let content_for_io = content.clone();
     let idx_clone = state.workspace_index.clone();
@@ -316,7 +315,6 @@ pub async fn save_file_content(
     })
     .await
     .map_err(|e| format!("后台保存任务异常: {}", e))??;
-    state.workspace_watcher.mark_self_save();
 
     if let Ok(mut map) = state.document_buffers.lock() {
         let key = format!("{}::{}", window.label(), normalize_buffer_path_key(&path));
@@ -345,9 +343,7 @@ pub async fn save_file_content(
 pub fn save_base64_file(
     path: String,
     base64_data: String,
-    state: State<'_, AppState>,
 ) -> Result<(), String> {
-    state.workspace_watcher.mark_self_save();
     let clean_b64 = if let Some(idx) = base64_data.find(',') {
         &base64_data[idx + 1..]
     } else {
@@ -377,7 +373,13 @@ pub async fn read_file_content(
     let content = tauri::async_runtime::spawn_blocking(move || fs::read_to_string(disk_path))
         .await
         .map_err(|e| format!("后台读取任务异常: {}", e))?
-        .map_err(|e| format!("读取失败: {}", e))?;
+        .map_err(|e| {
+            if read_only == Some(true) && e.kind() == std::io::ErrorKind::NotFound {
+                format!("QUILLA_FILE_MISSING: {e}")
+            } else {
+                format!("读取失败: {e}")
+            }
+        })?;
     // Comparing a disk snapshot (including from a watcher) is not a reload.
     // Do not replace the editor's Rope with the other window's version.
     if read_only == Some(true) {
@@ -499,7 +501,6 @@ pub fn update_heading_section(
     }
     let updated_full = buf.update_section_by_heading_or_block(heading.as_deref(), &new_content)?;
 
-    state.workspace_watcher.mark_self_save();
     let _ = SafeIO::save_file_history_snapshot(&path, &raw, Some("块级嵌入双向同步前备份".to_string()));
     SafeIO::atomic_write(p, &updated_full).map_err(|e| format!("原子写入失败: {}", e))?;
     state
@@ -543,12 +544,17 @@ pub fn delete_file_history_item(path: String, snapshot_id: String) -> Result<(),
 }
 
 #[tauri::command]
-pub fn scan_workspace_tags(
+pub async fn scan_workspace_tags(
     window: tauri::Window,
     state: State<'_, AppState>,
 ) -> Result<Vec<TagSummary>, String> {
     if let Some(root) = resolve_window_workspace(&window, &state) {
-        Ok(state.workspace_index.scan_workspace_tags(root))
+        let index = state.workspace_index.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            index.scan_workspace_tags(root)
+        })
+        .await
+        .map_err(|err| format!("工作区索引查询失败: {err}"))
     } else {
         Ok(Vec::new())
     }
@@ -568,11 +574,12 @@ pub async fn get_workspace_graph(
         .and_then(|p| Path::new(p).parent())
         .map(|p| p.to_string_lossy().to_string());
     if let Some(root) = resolve_window_workspace(&window, &state).or(inferred_root) {
-        Ok(state.workspace_index.build_knowledge_graph(
-            root,
-            effective_center.as_deref(),
-            local_depth.unwrap_or(2),
-        ))
+        let index = state.workspace_index.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            index.build_knowledge_graph(root, effective_center.as_deref(), local_depth.unwrap_or(2))
+        })
+        .await
+        .map_err(|err| format!("工作区索引查询失败: {err}"))
     } else {
         Ok(KnowledgeGraphData {
             nodes: Vec::new(),
@@ -623,15 +630,12 @@ pub async fn list_workspace_files(
         if let Ok(mut map) = state.window_workspaces.lock() {
             map.insert(label.clone(), root.clone());
         }
-        if let Ok(mut ws) = state.current_workspace.lock() {
-            *ws = Some(root.clone());
+        if let Err(err) = state.workspace_watcher.watch_directory(
+            &label, &root, app, state.workspace_index.clone(),
+        ) {
+            eprintln!("工作区文件监听不可用: {err}");
+            let _ = window.emit("workspace-watch-failed", &root);
         }
-        state.workspace_watcher.watch_directory(
-            &label,
-            &root,
-            app,
-            state.workspace_index.clone(),
-        );
 
         // 后台线程增量预热内存倒排索引（仅重扫 mtime 变化的文件）
         let idx_clone = state.workspace_index.clone();
@@ -641,95 +645,7 @@ pub async fn list_workspace_files(
         });
     }
 
-    const MAX_DEPTH: usize = 8;
-    const MAX_ITEMS: usize = 3500;
-    static BLACKLIST: &[&str] = &[
-        ".git", ".svn", ".hg", "node_modules", "target", "dist", "build", "out",
-        "bin", "obj", ".vs", ".idea", ".vscode", "AppData", "Windows", "System32",
-        "Library", "vendor", "cache", ".cache", "$RECYCLE.BIN", "System Volume Information",
-    ];
-
-    fn is_text_file(path: &Path) -> bool {
-        path.extension().map_or(false, |ext| {
-            let ext_str = ext.to_string_lossy();
-            ext_str.eq_ignore_ascii_case("md")
-                || ext_str.eq_ignore_ascii_case("markdown")
-                || ext_str.eq_ignore_ascii_case("txt")
-        })
-    }
-
-    fn get_modified_ms(path: &Path) -> u64 {
-        fs::metadata(path)
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0)
-    }
-
-    fn build_tree(dir: &Path, depth: usize, count: &mut usize) -> Vec<FileItem> {
-        if depth > MAX_DEPTH || *count >= MAX_ITEMS {
-            return Vec::new();
-        }
-
-        let mut items = Vec::new();
-        if let Ok(entries) = fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                if *count >= MAX_ITEMS {
-                    break;
-                }
-                let path = entry.path();
-                let file_name = path
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_string();
-                let lower_name = file_name.to_lowercase();
-
-                if file_name.starts_with('.')
-                    || lower_name == "assets"
-                    || lower_name.ends_with(".assets")
-                    || BLACKLIST.iter().any(|&b| file_name.eq_ignore_ascii_case(b))
-                {
-                    continue;
-                }
-
-                let modified_ms = get_modified_ms(&path);
-
-                if path.is_dir() {
-                    *count += 1;
-                    let children = build_tree(&path, depth + 1, count);
-                    items.push(FileItem {
-                        name: file_name,
-                        path: path.to_string_lossy().to_string(),
-                        is_dir: true,
-                        modified_ms,
-                        children: Some(children),
-                    });
-                } else if is_text_file(&path) {
-                    *count += 1;
-                    items.push(FileItem {
-                        name: file_name,
-                        path: path.to_string_lossy().to_string(),
-                        is_dir: false,
-                        modified_ms,
-                        children: None,
-                    });
-                }
-            }
-        }
-        items.sort_by(|a, b| {
-            b.is_dir
-                .cmp(&a.is_dir)
-                .then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-        });
-        items
-    }
-
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut count = 0;
-        build_tree(Path::new(&root), 0, &mut count)
-    })
+    tauri::async_runtime::spawn_blocking(move || workspace::list_tree(Path::new(&root)))
     .await
     .map_err(|err| format!("列出工作区文件失败: {}", err))
 }
@@ -752,7 +668,7 @@ pub async fn search_workspace_content(
 }
 
 #[tauri::command]
-pub fn search_backlinks(
+pub async fn search_backlinks(
     target_name: String,
     current_file_path: Option<String>,
     current_path: Option<String>,
@@ -766,11 +682,12 @@ pub fn search_backlinks(
         .map(|p| p.to_string_lossy().to_string());
 
     if let Some(root) = resolve_window_workspace(&window, &state).or(inferred_root) {
-        Ok(state.workspace_index.search_backlinks(
-            root,
-            &target_name,
-            active_path.as_deref(),
-        ))
+        let index = state.workspace_index.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            index.search_backlinks(root, &target_name, active_path.as_deref())
+        })
+        .await
+        .map_err(|err| format!("工作区索引查询失败: {err}"))
     } else {
         Ok(Vec::new())
     }
@@ -778,7 +695,7 @@ pub fn search_backlinks(
 
 /// 检索当前文档的「已链接反向引用 (Linked Mentions)」与「未链接提及 (Unlinked Mentions)」
 #[tauri::command]
-pub fn search_backlinks_overview(
+pub async fn search_backlinks_overview(
     target_name: String,
     current_file_path: Option<String>,
     window: tauri::Window,
@@ -790,11 +707,12 @@ pub fn search_backlinks_overview(
         .map(|p| p.to_string_lossy().to_string());
 
     if let Some(root) = resolve_window_workspace(&window, &state).or(inferred_root) {
-        Ok(state.workspace_index.search_backlinks_overview(
-            root,
-            &target_name,
-            current_file_path.as_deref(),
-        ))
+        let index = state.workspace_index.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            index.search_backlinks_overview(root, &target_name, current_file_path.as_deref())
+        })
+        .await
+        .map_err(|err| format!("工作区索引查询失败: {err}"))
     } else {
         Ok(BacklinkOverview {
             linked: Vec::new(),
@@ -841,7 +759,6 @@ pub fn convert_unlinked_mention_to_wikilink(
             lines[line - 1] = updated_line;
 
             let new_content = lines.join("\n");
-            state.workspace_watcher.mark_self_save();
             SafeIO::atomic_write(p, &new_content).map_err(|e| format!("写回文件失败: {}", e))?;
             state
                 .workspace_index
@@ -868,43 +785,17 @@ pub fn convert_unlinked_mention_to_wikilink(
 }
 
 #[tauri::command]
-pub async fn select_workspace_folder(
-    window: tauri::Window,
-    app: tauri::AppHandle,
-    state: State<'_, AppState>,
-) -> Result<Option<String>, String> {
+pub async fn select_workspace_folder() -> Result<Option<String>, String> {
     let (tx, rx) = std::sync::mpsc::channel();
     tauri::api::dialog::FileDialogBuilder::new()
         .set_title("选择工作区文件夹")
         .pick_folder(move |p| {
             let _ = tx.send(p);
         });
+    // Selecting a path has no side effects. Only list_workspace_files owns
+    // the subscription, so cancellation or a stale picker can't switch roots.
     let folder = wait_for_dialog(rx, "folder", "选择工作区文件夹", None).await?;
-
-    if let Some(path) = folder {
-        let path_str = path.to_string_lossy().to_string();
-        let label = window.label().to_string();
-        if let Ok(mut map) = state.window_workspaces.lock() {
-            map.insert(label.clone(), path_str.clone());
-        }
-        if let Ok(mut ws) = state.current_workspace.lock() {
-            *ws = Some(path_str.clone());
-        }
-        state.workspace_watcher.watch_directory(
-            &label,
-            &path_str,
-            app,
-            state.workspace_index.clone(),
-        );
-        let idx_clone = state.workspace_index.clone();
-        let root_clone = path.clone();
-        std::thread::spawn(move || {
-            let _ = idx_clone.refresh_workspace_incremental(&root_clone);
-        });
-        Ok(Some(path_str))
-    } else {
-        Ok(None)
-    }
+    Ok(folder.map(|path| path.to_string_lossy().into_owned()))
 }
 
 async fn run_nonblocking_save_dialog(
@@ -1004,9 +895,7 @@ pub async fn export_pdf_document(
     page_size: Option<String>,
     generate_outline: Option<bool>,
     bookmarks: Option<Vec<PdfBookmarkEntry>>,
-    state: State<'_, AppState>,
 ) -> Result<String, String> {
-    state.workspace_watcher.mark_self_save();
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
@@ -1835,7 +1724,6 @@ pub fn create_file(
     initial_content: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    state.workspace_watcher.mark_self_save();
     let p = Path::new(&path);
     if p.exists() {
         return Err("同名文件已存在".to_string());
@@ -1846,14 +1734,13 @@ pub fn create_file(
         }
     }
     let body = initial_content.unwrap_or_default();
-    SafeIO::atomic_write(p, &body).map_err(|e| format!("创建文件失败: {}", e))?;
+    SafeIO::atomic_create(p, &body).map_err(|e| format!("创建文件失败: {}", e))?;
     state.workspace_index.update_single_file(p, Some(&body));
     Ok(())
 }
 
 #[tauri::command]
-pub fn create_folder(path: String, state: State<'_, AppState>) -> Result<(), String> {
-    state.workspace_watcher.mark_self_save();
+pub fn create_folder(path: String) -> Result<(), String> {
     let p = Path::new(&path);
     if p.exists() {
         return Err("同名文件夹已存在".to_string());
@@ -1920,7 +1807,6 @@ pub fn rename_path(
     new_path: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    state.workspace_watcher.mark_self_save();
     let old_p = Path::new(&old_path);
     let new_p = Path::new(&new_path);
     if !old_p.exists() {
@@ -1981,7 +1867,6 @@ pub fn rename_path(
 
 #[tauri::command]
 pub fn delete_path(path: String, state: State<'_, AppState>) -> Result<(), String> {
-    state.workspace_watcher.mark_self_save();
     let p = Path::new(&path);
     if !p.exists() {
         return Ok(());

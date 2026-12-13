@@ -23,8 +23,8 @@
   --unsaved-color: #d97706;
   --monospace: "JetBrains Mono", "Fira Code", "Cascadia Code", "Noto Sans Mono CJK SC", "DejaVu Sans Mono", "Liberation Mono", Consolas, "Courier New", monospace;
   --sidebar-width: 260px;
-  --title-bar-height: 34px;
-  --footer-height: 28px;
+  --title-bar-height: 42px;
+  --footer-height: 30px;
   --border-color: rgba(0, 0, 0, 0.09);
   --quote-border-color: #d0d7de;
   --editor-font-size: 15px;
@@ -204,7 +204,7 @@ html, body {
   height: 100%;
   width: 100%;
   overflow: hidden;
-  font-family: var(--font-sans);
+  font-family: var(--font-sans-ui, var(--font-sans));
   background-color: var(--surface-canvas);
   color: var(--text-color);
   -webkit-font-smoothing: antialiased;
@@ -262,7 +262,7 @@ html, body {
 .cm-editor {
   height: 100% !important;
   width: 100% !important;
-  font-family: inherit !important;
+  font-family: var(--font-sans) !important;
   font-size: var(--editor-font-size, 15px) !important;
 }
 
@@ -280,6 +280,25 @@ html, body {
   padding: 36px 48px 160px !important;
   box-sizing: border-box !important;
   min-height: 100% !important;
+}
+
+.cm-editor .cm-placeholder {
+  color: var(--text-muted, var(--control-text-color));
+  font-family: var(--font-sans-ui, var(--font-sans));
+  font-size: .95em;
+}
+
+@media screen and (max-width: 900px) {
+  .cm-editor .cm-scroller .cm-content { padding: 28px 30px 115px !important; }
+}
+.editor-split-container.split-active .cm-editor .cm-scroller .cm-content {
+  padding: 26px 26px 115px !important;
+}
+
+.cm-editor .cm-line.cm-markdown-gap {
+  line-height: 1.05;
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
 }
 
 .cm-editor .cm-line {

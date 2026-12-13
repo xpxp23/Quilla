@@ -720,11 +720,14 @@ export function openPreferencesModal() {
   });
 
   const result = prefModalEl.querySelector<HTMLElement>("#pref-cleanup-result")!;
-  const openImages = (quarantined: boolean) => {
-    openImageManager(quarantined, () => getAssetCleanupContext?.(), result);
-  };
-  prefModalEl.querySelector("#pref-cleanup-assets-btn")?.addEventListener("click", () => openImages(false));
-  prefModalEl.querySelector("#pref-restore-assets-btn")?.addEventListener("click", () => openImages(true));
+  for (const id of ["pref-cleanup-assets-btn", "pref-restore-assets-btn"]) {
+    const trigger = prefModalEl.querySelector<HTMLButtonElement>("#" + id)!;
+    trigger.addEventListener("click", () => {
+      // WebKit does not focus a button on mouse click. Remember the opener for Escape.
+      trigger.focus();
+      openImageManager(id === "pref-restore-assets-btn", () => getAssetCleanupContext?.(), result);
+    });
+  }
 
   prefModalEl.querySelector("#pref-reset-btn")?.addEventListener("click", () => {
     updatePreferences({

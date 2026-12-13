@@ -65,9 +65,8 @@ impl SafeIO {
             raw_path.to_path_buf()
         };
 
-        let path = target_buf.as_path();
-        let tmp = Self::stage_document(path, content)?;
-        if let Ok(original) = fs::metadata(path) {
+        let (tmp, path) = Self::stage_document(&target_buf, content)?;
+        if let Ok(original) = fs::metadata(&path) {
             fs::set_permissions(tmp.path(), original.permissions())?;
         }
         if force_fsync {
@@ -80,12 +79,22 @@ impl SafeIO {
         Ok(())
     }
 
-    fn stage_document(path: &Path, content: &str) -> io::Result<tempfile::NamedTempFile> {
+    fn stage_document(path: &Path, content: &str) -> io::Result<(tempfile::NamedTempFile, PathBuf)> {
         let parent = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
         fs::create_dir_all(parent)?;
+
+        // tempfile calls MoveFileExW directly. Unlike std::fs, it doesn't add
+        // the extended path prefix when the full name exceeds MAX_PATH.
+        // Resolve only the parent so a no-clobber save never follows the leaf.
+        #[cfg(windows)]
+        let parent = fs::canonicalize(parent)?;
+        let name = path.file_name().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "缺少文件名")
+        })?;
+        let destination = parent.join(name);
 
         // Fixed prefix prevents hitting NAME_MAX for long valid filenames.
         let mut tmp = tempfile::Builder::new()
@@ -93,13 +102,13 @@ impl SafeIO {
             .suffix(".tmp")
             .tempfile_in(parent)?;
         tmp.write_all(content.as_bytes())?;
-        Ok(tmp)
+        Ok((tmp, destination))
     }
 
     /// Saving a conflict copy must never replace an existing directory entry,
     /// including a symlink or a file created after the native picker closed.
     pub fn atomic_create(path: &Path, content: &str) -> io::Result<()> {
-        let tmp = Self::stage_document(path, content)?;
+        let (tmp, path) = Self::stage_document(path, content)?;
         tmp.as_file().sync_all()?;
         tmp.persist_noclobber(path).map_err(|err| err.error)?;
         Ok(())
@@ -453,6 +462,22 @@ mod atomic_write_tests {
         fs::write(&path, "previous").unwrap();
         SafeIO::atomic_write(&path, "羽墨").unwrap();
         assert_eq!(fs::read_to_string(path).unwrap(), "羽墨");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn long_chinese_paths_support_create_replace_and_no_clobber() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut parent = dir.path().to_path_buf();
+        for _ in 0..25 {
+            parent.push("中文 文件夹与空格 2026");
+        }
+        let path = parent.join("工作记录.md");
+        SafeIO::atomic_create(&path, "初稿").unwrap();
+        assert!(SafeIO::atomic_create(&path, "冲突").is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "初稿");
+        SafeIO::atomic_write(&path, "二稿").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "二稿");
     }
 
     #[test]

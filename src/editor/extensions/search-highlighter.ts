@@ -72,14 +72,14 @@ export const searchHighlightField = StateField.define<DecorationSet>({
 /**
  * 在指定编辑器中定位关键词并播放脉冲高亮动效
  */
-export function pulseSearchMatch(view: EditorView, lineNum: number, keyword: string) {
+export function pulseSearchMatch(view: EditorView, lineNum: number, keyword: string, caseSensitive = false) {
   try {
     const doc = view.state.doc;
     if (lineNum < 1 || lineNum > doc.lines) return;
 
     const line = doc.line(lineNum);
     const lineText = line.text;
-    const idx = lineText.toLowerCase().indexOf(keyword.toLowerCase());
+    const idx = caseSensitive ? lineText.indexOf(keyword) : lineText.toLowerCase().indexOf(keyword.toLowerCase());
 
     const from = idx !== -1 ? line.from + idx : line.from;
     const to = idx !== -1 ? from + keyword.length : line.to;

@@ -152,8 +152,8 @@ console.log("=== Quilla (羽墨) v0.15.0 自动化回归与架构完整性验证
   );
   assert.equal(
     mainTs.includes("event.payload?.sourceWindow === currentWinLabel") &&
-      mainTs.includes("this.lastSelfSaveInfo") &&
-      tabsTs.includes("if (curPrimaryDoc !== newContent)") &&
+      mainTs.includes("this.diskSync.changed") &&
+      tabsTs.includes("applyDiskRevision") &&
       wikiLinkTs.includes("this.listEl.replaceChildren(frag)"),
     true,
     "[v0.8 Bug #4] 保存文件时必须过滤本窗口广播并避免重建 EditorState 导致光标归零与页面跳动"
@@ -320,7 +320,9 @@ console.log("=== Quilla (羽墨) v0.15.0 自动化回归与架构完整性验证
 
   // 8) 第三阶段 3.1 & 3.2：Rust 倒排分词/Bigram 全文检索引擎、块级引用实时双向同步与主题工作坊
   assert.equal(
-    searchRs.includes("pub inverted_tokens: HashMap<String, HashSet<String>>") &&
+    searchRs.includes("pub inverted_tokens: tokens::Postings") &&
+      fs.readFileSync(path.join(rootDir, "src-tauri/src/search/tokens.rs"), "utf8")
+        .includes("Arc::make_mut(set).insert(Arc::clone(&shared))") &&
       searchRs.includes("pub fn search_workspace_indexed") &&
       commandsRs.includes("index.search_workspace_indexed") &&
       bufferRs.includes("pub fn update_section_by_heading_or_block") &&

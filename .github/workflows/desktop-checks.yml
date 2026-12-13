@@ -1,0 +1,38 @@
+name: Windows desktop and editor checks
+
+on:
+  push:
+    branches: [main, quilla-ux-round2]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm install --global pnpm@9.15.9
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+      - run: pnpm build
+      - run: python -m pip install playwright==1.66.0
+      - run: python -m playwright install chromium webkit
+      - run: pnpm test:browser
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --locked --lib
+      - run: cargo build --manifest-path src-tauri/Cargo.toml --locked --release --bin quilla --features custom-protocol
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Quilla-Windows-x64
+          path: src-tauri/target/release/quilla.exe
+          if-no-files-found: error

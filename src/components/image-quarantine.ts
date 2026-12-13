@@ -324,6 +324,7 @@ export function openImageManager(
   const moveSelected = async () => {
     if (writing || loading || !selected.size) return;
     const chosen = Array.from(selected);
+    primary.focus();
     if (!await showAssetCleanupConfirmDialog(directory, chosen.length)) return;
     try {
       checkContext();

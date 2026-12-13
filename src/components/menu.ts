@@ -18,6 +18,7 @@ import { htmlToMarkdown } from "../editor/extensions/smart-paste";
 
 export interface MenuActions {
   onNewFile: () => void;
+  onNewFromTemplate: () => void;
   onNewWindow?: () => void;
   onOpenFile: () => void;
   onOpenFileByPath?: (filePath: string) => void;
@@ -96,6 +97,9 @@ export function initMenus(defaultView: EditorView, actions: MenuActions) {
       <div class="menu-item" data-action="new">
         <div class="menu-item-left"><span class="m-icon">${SVG.file}</span><span>新建标签</span></div>
         <span class="shortcut">${mod}+N</span>
+      </div>
+      <div class="menu-item" data-action="new-template">
+        <div class="menu-item-left"><span class="m-icon">${SVG.file}</span><span>从模板新建…</span></div>
       </div>
       <div class="menu-item" data-action="new-window">
         <div class="menu-item-left"><span class="m-icon">${SVG.window}</span><span>新建独立窗口</span></div>
@@ -302,6 +306,7 @@ export function initMenus(defaultView: EditorView, actions: MenuActions) {
       }
       return;
     } else if (action === "new") actions.onNewFile();
+    else if (action === "new-template") actions.onNewFromTemplate();
     else if (action === "new-window") actions.onNewWindow?.();
     else if (action === "open-file") actions.onOpenFile();
     else if (action === "open-folder") actions.onOpenFolder();

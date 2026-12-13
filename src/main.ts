@@ -1,3 +1,6 @@
+import { WorkspaceSearch } from "./components/workspace-search";
+import { StartPage } from "./components/start-page";
+import { DiskSync, type WorkspaceChanges } from "./components/disk-sync";
 import { wordCountField } from "./editor/change-tracking";
 import { documentTextMatches, preserveDocumentEol } from "./utils/document-text";
 import { pathKey, isPathWithin } from "./utils/path-key";
@@ -12,7 +15,6 @@ import {
   isTypewriterModeActive,
   toggleFocusMode,
   isFocusModeActive,
-  countMixedWords,
   extractOutlineHeadings,
 } from "./editor";
 import { themeLoader, BUILTIN_THEMES, THEME_ORDER, THEME_SERIES_META } from "./themes/theme-loader";
@@ -45,7 +47,6 @@ import {
 import {
   applyThemeStudioToDOM,
   openThemeStudioModal,
-  buildThemeStudioExportVariablesCss,
 } from "./components/theme-studio";
 import { initFloatingToolbars } from "./editor/extensions/floating-toolbars";
 import { initSmartPaste } from "./editor/extensions/smart-paste";
@@ -53,10 +54,8 @@ import {
   setActiveDocumentPath,
   setViewDocumentPath,
   clearImageCache,
-  stripInlineMarkdown,
   restoreFoldState,
 } from "./editor/extensions/live-preview";
-import { highlightCodeBlockToHtml } from "./editor/extensions/code-highlighter";
 import { forceRefreshEffect } from "./editor/extensions/refresh-effect";
 import { initFindReplace, FindReplaceController } from "./components/find-replace";
 import { undo, redo } from "@codemirror/commands";
@@ -64,7 +63,6 @@ import { EditorView } from "@codemirror/view";
 import { pulseSearchMatch } from "./editor/extensions/search-highlighter";
 import { showSaveConfirmDialog, showToast } from "./components/save-dialog";
 import { conflictCopyName, showSaveConflictDialog } from "./components/save-conflict";
-import { isTableDelimiter } from "./editor/extensions/table-editor";
 import {
   saveRecoverySnapshot,
   clearRecoverySnapshot,
@@ -75,8 +73,6 @@ import { TabsManager, DocumentTab } from "./components/tabs-manager";
 import {
   registerWikiWorkspaceProvider,
   BacklinksController,
-  parseWikiLinksInLine,
-  fetchTransclusionSectionContent,
 } from "./editor/extensions/wiki-link";
 import { navigateToAnchor } from "./editor/extensions/anchor-navigator";
 import {
@@ -86,111 +82,16 @@ import {
 import {
   openTimeMachineModal,
 } from "./components/time-machine";
-import {
-  copyForWeChatOrZhihu,
-  exportWordDocument,
-  openSharePosterModal,
-  openPdfExportModal,
-} from "./components/publisher-export";
-import { renderMarkdownDocumentToHtml } from "./editor/markdown-ast-renderer";
 import { quillaPluginRegistry } from "./editor/plugin-system";
 
-
-const INITIAL_DEMO_DOC = `---
-title: Quilla (羽墨) v0.15.0 全景工作台指南
-author: Quilla Studio
-tags: [Markdown, 双链知识库, 无限白板, 幻灯片演示, 效率工具/写作]
-version: 0.15.0
----
-
-# 欢迎使用 Quilla (羽墨) v0.15.0
-
-
-这是一个基于 **Rust + Tauri v2 + CodeMirror 6 Lezer AST** 打造的极速、现代化的 Markdown 所见即所得编辑器与本地知识库系统。支持内联标签如 #知识管理/双链笔记 与 #Markdown写作（点击标签可直接在侧边栏聚合检索）。
-
-内置 **墨观（Inkstone）** 中国风主题——玄墨 / 宣纸 / 沧海 / 青瓷等六个变体，色值取自 526 个中国传统色，遵循「红做记号、青做动作」的配色伦理；点击底部状态栏的「主题」即可在卡片式面板中切换，也可跟随系统深浅色自动换房间。
-
-> [!TIP] Quilla v0.15.0 核心演进与生产力跃升
-> - **同文档左右分屏**：两个视图同步编辑，可独立定位、折叠，并按行对齐滚动。
-> - **第一阶段 · 统一词法与独立多实例分屏**：全新 \`inline-tokenizer.ts\` 统一双端内联词法解析并内置中文数字区间（如 1~2周、3~6个月）3 层边界守卫；分屏状态与文档路径迁入 CodeMirror \`StateField\` 实现真正的多实例隔离。
-> - **第二阶段 · 表格深层增强、多卡自动切片与 PDF 矢量书签**：支持表格列宽拖拽比例持久化与 \`Shift+Enter\` 可视化多行软回车；海报长图新增 ` + "`375px / 430px`" + ` 手机视口及 **小红书 3:4 / 朋友圈 9:16 多卡片自动分页切片**；PDF 导出自动注入 H1~H6 原生可折叠目录书签。
-> - **第三阶段 · 增量全文检索引擎、块级双向同步与主题工作坊**：Rust 倒排分词与 Bigram 增量检索引擎实现毫秒级检索与 \`#标签\` 组合过滤；支持 \`![[笔记#^block-id]]\` 块级嵌入原位双向同步编辑；内置 **主题与排版预设工作坊（Theme Studio）**。
-
----
-
-## 体验 1：章节折叠、块级双向同步嵌入与悬挂缩进列表
-
-点击任意标题右侧的折叠图标（或通过大纲右键菜单）即可收起整章正文。您还可以使用 \`![[#体验 4：一体式代码块卡片与数学公式]]\` 或块 ID \`![[#^core-arch]]\` 在任意位置实时嵌入并双向同步编辑内容：
-
-![[#体验 4：一体式代码块卡片与数学公式]]
-
-1. 一级核心架构：Rust Ropey 增量缓冲 + CodeMirror 6 Lezer 语法树，支持多行自动换行后的完美悬挂缩进对齐 ^core-arch
-2. 多级列表智能编号（在任意层级按 \`Tab\` / \`Shift+Tab\` 自动归零并重排后续序号，光标始终精准落于文本右侧）：
-   1. 子级列表项自动从 \`1.\` 独立起算，软换行时文字左边缘严格对齐首行正文起点
-   2. 按 \`Alt + ↑/↓\` 可整块上下移动，按 \`Ctrl + D\` 一键克隆当前块
-3. 可视化交互表格（支持拖拽列宽按比例同步导出、拖拽行列换位与 \`Shift+Enter\` 单元格内直接多行换行）：
-
-| 模块名称 | 核心技术 | 关键特性 | 性能指标 |
-| :--- | :---: | :--- | ---: |
-| Unified Tokenizer | 3-Layer Lexical Guard | 根除 \`1~2周...3~6个月\` 误判与双端差异 | 100% 一致 |
-| Carousel & PDF | 3:4 / 9:16 Slicer + Outlines | 小红书多图自动切片 + PDF 原生目录书签 | 出版级 |
-| Incremental FTS | Inverted Bigram + Block Sync | 毫秒级增量检索 + \`![[#^block-id]]\` 双向同步 | < 1ms |
-| Theme Studio | Live CSS Variables | 字号缩放 / 段距 / 主题色 / 水印签名微调 | 实时预览 |
-
----
-
-## 体验 2：GitHub 风格 Callout 高亮卡片
-
-> [!NOTE] 笔记与提示 (Note / Tip / Important / Warning / Caution)
-> 光标移出时自动渲染为带四周边框、矢量图标与主题色的精致卡片，点击头部或移入首行即可原位修改类型与标题。
-
-> [!WARNING] 多渠道一键发布与主题工作坊
-> 按 \`Ctrl+Shift+T\` 打开 **「主题与排版预设工作坊」** 定制专属模板，或点击主菜单导出 **手机窄屏长图 / 小红书多图卡片**！
-
----
-
-## 体验 3：Mermaid 流程图渲染 (实时边写边预览)
-
-\`\`\`mermaid
-flowchart LR
-    Start["Quilla v0.15.0"] --> Phase1["统一词法解析 & 独立多实例分屏"]
-    Start --> Phase2["表格列宽持久化 & 小红书多卡切片 & PDF书签"]
-    Start --> Phase3["增量全文检索 & 块级双向同步 & 主题工作坊"]
-\`\`\`
-
----
-
-## 体验 4：一体式代码块卡片与数学公式
-
-\`\`\`rust
-fn main() {
-    println!("Hello, Quilla (羽墨) v0.15.0!");
-    let rope = ropey::Rope::from_str("支持代码块一键折叠、自动缩进格式化与点击左侧行号整行选中");
-    println!("文档字符数: {}", rope.len_chars());
-}
-\`\`\`
-
-- 质能方程：$E = mc^2$，欧拉恒等式：$e^{i\\pi} + 1 = 0$，化学分子式：$\text{H}_2\text{O}$（或下标 H~2~O 与上标 x^2^）
-- 高斯正态分布积分公式：
-$$
-\\int_{-\\infty}^{\\infty} e^{-x^2} dx = \\sqrt{\\pi}
-$$
-`;
-
-function sanitizeHref(rawUrl: string): string {
-  const trimmed = rawUrl.trim();
-  if (/^(javascript:|vbscript:|data:text\/html)/i.test(trimmed)) {
-    return "#";
-  }
-  return trimmed;
-}
 
 class App {
   private currentFilePath: string | null = null;
   private currentWorkspaceRoot: string | null = null;
   private workspaceFileCache: Array<{ path: string; name: string; stem: string }> = [];
   private isModified: boolean = false;
-  private savedContent: string = INITIAL_DEMO_DOC;
+  private savedContent = "";
+  private startPage?: StartPage;
   private loadSequence: number = 0;
   private editorView: EditorView | null = null;
   private findReplaceCtrl: FindReplaceController | null = null;
@@ -200,15 +101,59 @@ class App {
   private autoSaveTimer: any = null;
   private pendingTabSaves = new Set<string>();
   private saveConflicts = new WeakMap<DocumentTab, string>();
-  private searchSequence = 0;
+  private search = new WorkspaceSearch({
+    view: () => this.editorView,
+    path: () => this.currentFilePath,
+    open: (path) => this.loadFile(path),
+  });
   private workspaceSequence = 0;
   private workspaceSwitchPending = false;
   private workspaceRefreshTimer: ReturnType<typeof setTimeout> | undefined;
   private isClosingConfirmationOpen = false;
   private allowWindowUnload = false;
-  private searchCaseSensitive: boolean = false;
-  private searchDebounceTimer: any = null;
-  private lastSelfSaveInfo: { path: string; timestamp: number } = { path: "", timestamp: 0 };
+  private diskSync = new DiskSync({
+    tabs: () => this.tabsManager,
+    busy: (tab) => this.pendingTabSaves.has(tab.id),
+    accept: (tab, disk) => this.acceptDiskRevision(tab, disk),
+    missing: (tab) => {
+      if (tab.filePath) this.handleFileDeleted(tab.filePath);
+      showToast("原文件已移走或删除，内容已保留，请另存为。", "info");
+    },
+    unavailable: (tab) => this.noteSaveConflict(tab, true),
+  });
+
+  private releaseTab(tab: DocumentTab) {
+    this.pendingTabSaves.delete(tab.id);
+    this.diskSync.released(tab);
+  }
+
+  private acceptDiskRevision(tab: DocumentTab, disk: string) {
+    const tabs = this.tabsManager;
+    if (!tabs || !tab.filePath) return;
+    if (disk === tab.savedContent) {
+      if (this.saveConflicts.delete(tab)) this.updateSaveStatus(tab);
+      return;
+    }
+    tabs.flushTabEdits(tab);
+    const current = tabs.getTabDocument(tab).toString();
+    const same = documentTextMatches(current, disk);
+    if (!same && !documentTextMatches(current, tab.savedContent)) {
+      this.noteSaveConflict(tab, true);
+      return;
+    }
+    const active = tabs.getActiveTab() === tab;
+    if (active) this.savedContent = disk;
+    this.saveConflicts.delete(tab);
+    tabs.applyDiskRevision(tab, disk);
+    clearRecoverySnapshot(tab.filePath, tab.id);
+    if (active) {
+      this.isModified = false;
+      updateWindowTitle(tab.title, false);
+      this.updateSaveStatus(tab);
+      this.findReplaceCtrl?.notifyDocChanged();
+      if (!same) showToast("已同步外部修改", "info");
+    }
+  }
 
   async init() {
     applyPreferencesToDOM();
@@ -228,7 +173,10 @@ class App {
     document.getElementById("w-history-btn")?.addEventListener("click", () => {
       this.openTimeMachine();
     });
-    document.getElementById("footer-save-status")?.addEventListener("click", () => {
+    document.getElementById("footer-save-status")?.addEventListener("click", (event) => {
+      // WebKit doesn't focus buttons on a pointer click. Remember the actual
+      // trigger before opening a dialog so Escape can return to it.
+      (event.currentTarget as HTMLElement).focus();
       const tab = this.tabsManager?.getActiveTab();
       if (tab && this.hasSaveConflict(tab)) void this.reviewSaveConflict(tab, true);
       else this.openTimeMachine();
@@ -243,10 +191,7 @@ class App {
       getWorkspaceRoot: () => this.currentWorkspaceRoot,
       getActiveFilePath: () => this.currentFilePath,
       getWorkspaceMarkdownFiles: async () => {
-        if (this.workspaceFileCache.length > 0) {
-          return this.workspaceFileCache;
-        }
-        return this.refreshWorkspaceMarkdownIndex();
+        return this.workspaceFileCache;
       },
       onOpenWikiTarget: async (filePath, headingAnchor) => {
         const loaded = await this.loadFile(filePath);
@@ -272,9 +217,9 @@ class App {
         const initialHeading = headingAnchor ? `\n\n## ${headingAnchor}\n\n` : "\n\n";
         const initialMd = `# ${cleanName.replace(/\.md$/i, "")}${initialHeading}`;
         try {
-          await invoke("save_file_content", {
+          await invoke("create_file", {
             path: fullPath,
-            content: initialMd,
+            initialContent: initialMd,
           });
           await this.loadWorkspace(this.currentWorkspaceRoot, true);
           await this.loadFile(fullPath);
@@ -283,28 +228,8 @@ class App {
           showToast(`创建双链笔记失败: ${err}`, "error");
         }
       },
-      onFilterByTag: (tag: string) => {
-        document.body.classList.add("pin-outline");
-        document.getElementById("tab-search")?.click();
-        const searchInput = document.getElementById(
-          "workspace-search-input"
-        ) as HTMLInputElement | null;
-        if (searchInput) {
-          searchInput.value = `#${tag}`;
-          this.performSearch(`#${tag}`);
-        }
-      },
-      onSearchTag: (tag: string) => {
-        document.body.classList.add("pin-outline");
-        document.getElementById("tab-search")?.click();
-        const searchInput = document.getElementById(
-          "workspace-search-input"
-        ) as HTMLInputElement | null;
-        if (searchInput) {
-          searchInput.value = `#${tag}`;
-          this.performSearch(`#${tag}`);
-        }
-      },
+      onFilterByTag: (tag) => this.searchTag(tag),
+      onSearchTag: (tag) => this.searchTag(tag),
       onOpenGraphModal: () => {
         this.openKnowledgeGraph();
       },
@@ -316,20 +241,11 @@ class App {
     });
     window.addEventListener("quilla-filter-by-tag", (e: any) => {
       const tag = e.detail?.tag;
-      if (!tag) return;
-      document.body.classList.add("pin-outline");
-      document.getElementById("tab-search")?.click();
-      const searchInput = document.getElementById(
-        "workspace-search-input"
-      ) as HTMLInputElement | null;
-      if (searchInput) {
-        searchInput.value = `#${tag}`;
-        this.performSearch(`#${tag}`);
-      }
+      if (tag) this.searchTag(tag);
     });
 
     const writeContainer = document.getElementById("write")!;
-    this.editorView = createEditor(writeContainer, INITIAL_DEMO_DOC, {
+    this.editorView = createEditor(writeContainer, "", {
       onImmediateDocTransaction: (tr) => this.tabsManager?.handlePrimaryImmediateTransaction(tr),
       onChange: (content, deltas) => this.handleContentChange(content, deltas),
       onStatsUpdate: (words, chars) => this.updateStats(words, chars),
@@ -379,7 +295,7 @@ class App {
       onStatsUpdate: (words, chars) => this.updateStats(words, chars),
       onOutlineUpdate: (headings) => this.updateOutline(headings),
     });
-    this.tabsManager.init(null, "未命名.md", INITIAL_DEMO_DOC);
+    this.tabsManager.init(null, "未命名.md", "");
 
     // 注册大纲右键菜单编辑器获取器
     registerOutlineEditorGetter(() => this.tabsManager?.getFocusedView() || this.editorView);
@@ -411,11 +327,16 @@ class App {
     const quickOpen = initQuickOpen({
       onOpenFile: (filePath) => this.loadFile(filePath),
       getWorkspaceFiles: async () => {
-        const list = await this.refreshWorkspaceMarkdownIndex();
-        return list.map((f) => f.path);
+        return this.workspaceFileCache.map((file) => file.path);
       },
     });
 
+    document.getElementById("w-quick-open")?.addEventListener("click", () => quickOpen.open());
+    this.startPage = new StartPage(this.editorView, {
+      openFile: () => void this.promptOpenFile(),
+      openPath: (path) => void this.loadFile(path),
+      startWriting: (text, title) => this.beginWriting(text, title),
+    });
     initStatsPopover(this.editorView, () => this.tabsManager?.getFocusedView() || this.editorView!);
     initFloatingToolbars(this.editorView, (filePath) => this.loadFile(filePath));
     initSmartPaste(this.editorView);
@@ -504,120 +425,47 @@ class App {
       }
     }).catch(() => {});
 
-    // 监听来自多窗口状态总线的实时保存广播 (Multi-Window State Bus)
-    // 严格过滤当前窗口自己发出的保存事件，彻底根治按 Ctrl+S 保存时重置 EditorState 导致的页面乱跳 (Bug #4)
-    listen<{ path: string; sourceWindow: string }>(
-      "quilla-cross-window-file-saved",
-      async (event) => {
-        const savedPath = event.payload?.path;
-        if (!savedPath) return;
-        const currentWinLabel =
-          (window as any).__TAURI_METADATA__?.__currentWindow?.label ||
-          (window as any).__TAURI_INTERNALS__?.metadata?.currentWindow?.label ||
-          "";
-        if (currentWinLabel && event.payload?.sourceWindow === currentWinLabel) {
-          return;
-        }
-        const normSaved = pathKey(savedPath);
-        if (
-          !currentWinLabel && normSaved === this.lastSelfSaveInfo.path &&
-          Date.now() - this.lastSelfSaveInfo.timestamp < 2500
-        ) {
-          return;
-        }
-        try {
-          const diskContent = await invoke<string>("read_file_content", {
-            path: savedPath, readOnly: true,
-          });
-          if (this.tabsManager?.getAllTabs().some((tab) =>
-            tab.filePath && pathKey(tab.filePath) === normSaved && this.pendingTabSaves.has(tab.id)
-          )) return;
-          this.tabsManager?.syncExternalFileSaved(savedPath, diskContent);
-          for (const tab of this.tabsManager?.getAllTabs() ?? []) {
-            if (!tab.filePath || pathKey(tab.filePath) !== normSaved) continue;
-            if (tab.savedContent === diskContent) this.saveConflicts.delete(tab);
-            else this.noteSaveConflict(tab, true);
-          }
-          const activeTab = this.tabsManager?.getActiveTab();
-          if (activeTab?.filePath && pathKey(activeTab.filePath) === normSaved) {
-            this.savedContent = activeTab.savedContent;
-            this.handleContentChange(this.tabsManager!.getTabDocument(activeTab).toString());
-          }
-        } catch {
-          // ignore
-        }
-      }
-    ).catch(() => {});
+    listen<{ path: string; sourceWindow: string }>("quilla-cross-window-file-saved", (event) => {
+      const currentWinLabel =
+        (window as any).__TAURI_METADATA__?.__currentWindow?.label ||
+        (window as any).__TAURI_INTERNALS__?.metadata?.currentWindow?.label;
+      if (currentWinLabel && event.payload?.sourceWindow === currentWinLabel) return;
+      if (event.payload?.path) this.diskSync.changed([event.payload.path]);
+    }).catch(() => {});
 
-    // 监听来自 Rust WorkspaceWatcher 的工作区与当前文件外部磁盘变动事件
-    listen<{ paths: string[]; kind: string }>("workspace-fs-changed", async (event) => {
-      const watchedRoot = this.currentWorkspaceRoot;
-      if (watchedRoot) {
+    listen<string>("workspace-watch-failed", () => {
+      showToast("无法自动监听这个文件夹，请使用文件栏的刷新按钮。", "info");
+    }).catch(() => {});
+
+    listen<WorkspaceChanges>("workspace-fs-changed", ({ payload }) => {
+      const root = this.currentWorkspaceRoot;
+      if (!payload?.paths || (payload.root && (!root || pathKey(root) !== pathKey(payload.root)))) return;
+      this.diskSync.changed(payload.paths);
+      if (!root) return;
+      this.search.changed("workspace");
+      if (payload.tree_changed ?? (payload.kind !== "modify")) {
         clearTimeout(this.workspaceRefreshTimer);
         this.workspaceRefreshTimer = setTimeout(() => {
-          if (this.currentWorkspaceRoot === watchedRoot && !this.workspaceSwitchPending) {
-            void this.loadWorkspace(watchedRoot, true, true);
+          if (this.currentWorkspaceRoot === root && !this.workspaceSwitchPending) {
+            void this.loadWorkspace(root, true, true);
           }
         }, 240);
-      }
-      if (this.currentFilePath && event.payload?.paths) {
-        const normActive = pathKey(this.currentFilePath);
-        const isCurrentModifiedExternally = event.payload.paths.some(
-          (p) => pathKey(p) === normActive
-        );
-        if (isCurrentModifiedExternally && event.payload.kind === "modify") {
-          try {
-            const capturedTab = this.tabsManager?.getActiveTab();
-            const diskContent = await invoke<string>("read_file_content", {
-              path: this.currentFilePath, readOnly: true,
-            });
-            if (!this.currentFilePath || pathKey(this.currentFilePath) !== normActive ||
-                this.tabsManager?.getActiveTab() !== capturedTab ||
-                (capturedTab && this.pendingTabSaves.has(capturedTab.id))) return;
-            const currentDoc = this.editorView?.state.doc.toString() || "";
-            if (capturedTab && diskContent === capturedTab.savedContent) {
-              if (this.saveConflicts.delete(capturedTab)) this.updateSaveStatus(capturedTab);
-              return;
-            }
-            if (capturedTab && documentTextMatches(currentDoc, diskContent)) {
-              this.finishTabSave(capturedTab, this.currentFilePath, diskContent);
-            } else if (capturedTab) {
-              if (documentTextMatches(currentDoc, this.savedContent) && this.editorView) {
-                this.saveConflicts.delete(capturedTab);
-                this.savedContent = diskContent;
-                const prevScroll = this.editorView.scrollDOM.scrollTop;
-                const prevHead = Math.min(
-                  this.editorView.state.selection.main.head,
-                  diskContent.length
-                );
-                this.editorView.dispatch({
-                  changes: { from: 0, to: currentDoc.length, insert: diskContent },
-                  selection: { anchor: prevHead },
-                });
-                this.editorView.scrollDOM.scrollTop = prevScroll;
-                this.tabsManager?.updateActiveTabSavedMeta(
-                  this.currentFilePath,
-                  this.currentFilePath.split(/[\\/]/).pop() || "未命名.md",
-                  diskContent
-                );
-                showToast("外部文件已更新，内容已自动同步", "info");
-              } else {
-                this.noteSaveConflict(capturedTab, true);
-              }
-            }
-          } catch {
-            // ignore
-          }
+      } else {
+        this.backlinksCtrl?.refresh();
+        if (document.getElementById("panel-search")?.classList.contains("active")) {
+          this.refreshSidebarTags();
         }
       }
     }).catch(() => {});
 
-    document.getElementById("footer-toggle-sidebar")?.addEventListener("click", () => {
-      document.body.classList.toggle("pin-outline");
-    });
+    const toggleSidebar = () => {
+      if (document.body.classList.toggle("pin-outline")) this.search.resume();
+    };
+    document.getElementById("footer-toggle-sidebar")?.addEventListener("click", toggleSidebar);
 
     const toggleSourceBtn = document.getElementById("footer-toggle-source");
     const toggleSourceMode = () => {
+      this.startPage?.dismiss();
       const isSource = document.body.classList.toggle("source-mode");
       if (toggleSourceBtn) {
         toggleSourceBtn.classList.toggle("active-mode", isSource);
@@ -686,12 +534,13 @@ class App {
     });
 
     window.addEventListener("keydown", (e) => {
+      if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
       if ((e.ctrlKey || e.metaKey) && e.key === "/") {
         e.preventDefault();
         toggleSourceMode();
       } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "l") {
         e.preventDefault();
-        document.body.classList.toggle("pin-outline");
+        toggleSidebar();
       } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "t") {
         e.preventDefault();
         openThemeStudioModal();
@@ -724,7 +573,7 @@ class App {
         this.promptOpenFile();
       } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "p") {
         e.preventDefault();
-        this.printDocument();
+        this.publish("pdf");
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !e.shiftKey) {
         const targetView = this.tabsManager?.getFocusedView() || this.editorView;
         if (targetView && targetView.hasFocus) {
@@ -770,6 +619,14 @@ class App {
     initMenus(this.editorView, {
       getActiveView: () => this.tabsManager?.getFocusedView() || this.editorView!,
       onNewFile: () => this.newFile(),
+      onNewFromTemplate: () => {
+        const active = this.tabsManager?.getActiveTab();
+        if (!active || !this.editorView) return;
+        if (active.filePath || active.isModified || this.editorView.state.doc.length) {
+          this.tabsManager?.createNewBlankTab();
+        }
+        this.startPage?.show();
+      },
       onNewWindow: () => this.createNewWindow(),
       onOpenFile: () => this.promptOpenFile(),
       onOpenFileByPath: (filePath) => this.loadFile(filePath),
@@ -779,18 +636,18 @@ class App {
       onOpenTimeMachine: () => this.openTimeMachine(),
       onOpenKnowledgeGraph: () => this.openKnowledgeGraph(),
       onOpenThemeStudio: () => openThemeStudioModal(),
-      onCopyWeChatHtml: () => this.handleCopyWeChatHtml(),
-      onExportWordDoc: () => this.handleExportWordDoc(),
-      onExportSharePoster: () => this.handleExportSharePoster(),
-      onToggleSidebar: () => document.body.classList.toggle("pin-outline"),
+      onCopyWeChatHtml: () => this.publish("wechat"),
+      onExportWordDoc: () => this.publish("word"),
+      onExportSharePoster: () => this.publish("poster"),
+      onToggleSidebar: toggleSidebar,
       onToggleSourceMode: toggleSourceMode,
       onToggleTypewriterMode: toggleTW,
       onToggleFocusMode: toggleFC,
       onSwitchTheme: (theme) => {
         themeLoader.setTheme(theme);
       },
-      onExportHtml: () => this.exportHtml(),
-      onPrint: () => this.printDocument(),
+      onExportHtml: () => this.publish("html"),
+      onPrint: () => this.publish("pdf"),
       onQuickOpen: () => quickOpen.open(),
     });
 
@@ -800,41 +657,6 @@ class App {
       if (anyDirty && !this.allowWindowUnload) {
         e.preventDefault();
         e.returnValue = "";
-      }
-    });
-
-    // 全文搜索：支持输入防抖实时检索、回车立即检索及大小写敏感切换
-    const searchInput = document.getElementById("workspace-search-input") as HTMLInputElement;
-    const searchCaseBtn = document.getElementById("workspace-search-case-btn");
-
-    searchCaseBtn?.addEventListener("click", () => {
-      this.searchCaseSensitive = !this.searchCaseSensitive;
-      searchCaseBtn.classList.toggle("active", this.searchCaseSensitive);
-      if (searchInput && searchInput.value.trim()) {
-        this.performSearch(searchInput.value.trim());
-      }
-    });
-
-    searchInput?.addEventListener("input", () => {
-      clearTimeout(this.searchDebounceTimer);
-      ++this.searchSequence;
-      const val = searchInput.value.trim();
-      if (!val) {
-        const resultsContainer = document.getElementById("workspace-search-results");
-        const metaEl = document.getElementById("workspace-search-meta");
-        if (resultsContainer) resultsContainer.innerHTML = "";
-        if (metaEl) metaEl.classList.add("hidden");
-        return;
-      }
-      this.searchDebounceTimer = setTimeout(() => {
-        this.performSearch(val);
-      }, 220);
-    });
-
-    searchInput?.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") {
-        clearTimeout(this.searchDebounceTimer);
-        this.performSearch(searchInput.value.trim());
       }
     });
 
@@ -909,7 +731,7 @@ class App {
         this.closeWorkspace();
       }
 
-      // 自动恢复上次打开的文档，若不存在或已被删除则优雅降级展示欢迎演示文档
+      // Restore the previous note before offering the empty startup surface.
       const lastFile = localStorage.getItem("typora_last_file");
       if (lastFile) {
         const loaded = await this.loadFile(lastFile, true);
@@ -926,6 +748,9 @@ class App {
       }
     }
 
+    if (!isNewWin && !urlNew && !urlTransfer && !urlOpen && !cliFiles.length && !this.currentFilePath) {
+      this.startPage.show();
+    }
     releaseExternal();
     // 刷新侧边栏标签云
     this.refreshSidebarTags();
@@ -971,18 +796,17 @@ class App {
     }
   }
 
+  private searchTag(tag: string) {
+    document.body.classList.add("pin-outline");
+    document.getElementById("tab-search")?.click();
+    void this.search.search("#" + tag);
+  }
+
   private refreshSidebarTags() {
-    const tagsCloudEl = document.getElementById("workspace-tags-cloud");
+    if (!document.getElementById("panel-search")?.classList.contains("active")) return;
+    const container = document.getElementById("workspace-tags-cloud");
     const docText = this.editorView?.state.doc.toString() || "";
-    renderSidebarTagsCloud(tagsCloudEl, docText, (tag) => {
-      const searchInput = document.getElementById(
-        "workspace-search-input"
-      ) as HTMLInputElement | null;
-      if (searchInput) {
-        searchInput.value = `#${tag}`;
-        this.performSearch(`#${tag}`);
-      }
-    });
+    void renderSidebarTagsCloud(container, docText, (tag) => void this.search.search("#" + tag));
   }
 
   private openKnowledgeGraph() {
@@ -1006,9 +830,9 @@ class App {
           const sep = this.currentWorkspaceRoot.includes("\\") ? "\\" : "/";
           const fullPath = `${this.currentWorkspaceRoot.replace(/[\\/]+$/, "")}${sep}${fileName}`;
           try {
-            await invoke("save_file_content", {
+            await invoke("create_file", {
               path: fullPath,
-              content: `# ${cleanName.replace(/\.md$/i, "")}\n\n`,
+              initialContent: `# ${cleanName.replace(/\.md$/i, "")}\n\n`,
             });
             await this.loadWorkspace(this.currentWorkspaceRoot, true);
             await this.loadFile(fullPath);
@@ -1045,55 +869,31 @@ class App {
     });
   }
 
-  private async handleCopyWeChatHtml() {
-    const targetView = this.tabsManager?.getFocusedView() || this.editorView;
-    const focusedTab = this.tabsManager?.getFocusedTab();
-    if (!targetView) return;
-    const docText = targetView.state.doc.toString();
-    const docPath = focusedTab ? focusedTab.filePath : this.currentFilePath;
-    const title = docPath
-      ? docPath.split(/[\\/]/).pop()!.replace(/\.(md|markdown|txt)$/i, "")
-      : focusedTab?.title.replace(/\.(md|markdown|txt)$/i, "") || "羽墨笔记";
-    const bodyHtml = await this.renderMarkdownToHtmlBody(docText, docPath);
-    await copyForWeChatOrZhihu(bodyHtml, title);
-  }
-
-  private async handleExportWordDoc() {
-    const targetView = this.tabsManager?.getFocusedView() || this.editorView;
-    const focusedTab = this.tabsManager?.getFocusedTab();
-    if (!targetView) return;
-    const docText = targetView.state.doc.toString();
-    const docPath = focusedTab ? focusedTab.filePath : this.currentFilePath;
-    const title = docPath
-      ? docPath.split(/[\\/]/).pop()!.replace(/\.(md|markdown|txt)$/i, "")
-      : focusedTab?.title.replace(/\.(md|markdown|txt)$/i, "") || "document-export";
-    const bodyHtml = await this.renderMarkdownToHtmlBody(docText, docPath);
-    await exportWordDocument(bodyHtml, title);
-  }
-
-  private async handleExportSharePoster() {
-    const targetView = this.tabsManager?.getFocusedView() || this.editorView;
-    const focusedTab = this.tabsManager?.getFocusedTab();
-    if (!targetView) return;
-    const docText = targetView.state.doc.toString();
-    const docPath = focusedTab ? focusedTab.filePath : this.currentFilePath;
-    const title = docPath
-      ? docPath.split(/[\\/]/).pop()!.replace(/\.(md|markdown|txt)$/i, "")
-      : focusedTab?.title.replace(/\.(md|markdown|txt)$/i, "") || "羽墨分享卡片";
-    const bodyHtml = await this.renderMarkdownToHtmlBody(docText, docPath);
-    const words = countMixedWords(docText);
-    openSharePosterModal({
-      bodyHtml,
-      title,
-      wordCount: words,
-      charCount: docText.length,
-    });
+  private async publish(format: import("./components/publish-document").ExportFormat) {
+    const view = this.tabsManager?.getFocusedView() || this.editorView;
+    if (!view) return;
+    const tab = this.tabsManager?.getFocusedTab();
+    // Capture before the import: a different tab may be active when it completes.
+    const snapshot = {
+      text: view.state.doc.toString(),
+      path: tab ? tab.filePath : this.currentFilePath,
+      title: tab?.title.replace(/\.(md|markdown|txt)$/i, "") || "羽墨笔记",
+      words: view.state.field(wordCountField),
+    };
+    try {
+      const { publishDocument } = await import("./components/publish-document");
+      await publishDocument(format, snapshot);
+    } catch (error) {
+      showToast("导出失败，请检查目标路径和可用空间。" + String(error), "error");
+    }
   }
 
   /**
    * 当通过多标签栏切换当前激活标签时，完整同步 App 状态、标题栏、文件树高亮、大纲、字数与反向链接
    */
   private syncFromActiveTab(tab: DocumentTab) {
+    this.startPage?.setPath(tab.filePath);
+    this.search.changed("document");
     // Closing the last tab reuses its object for a new, untitled document.
     if (!tab.filePath) this.saveConflicts.delete(tab);
     this.currentFilePath = tab.filePath;
@@ -1125,38 +925,6 @@ class App {
     this.backlinksCtrl?.refresh();
     if (document.getElementById("panel-search")?.classList.contains("active")) {
       this.refreshSidebarTags();
-    }
-  }
-
-  private async refreshWorkspaceMarkdownIndex(): Promise<
-    Array<{ path: string; name: string; stem: string }>
-  > {
-    if (!this.currentWorkspaceRoot) {
-      this.workspaceFileCache = [];
-      return [];
-    }
-    try {
-      const res = await invoke<any[]>("list_workspace_files", {
-        root: this.currentWorkspaceRoot,
-      });
-      const list: Array<{ path: string; name: string; stem: string }> = [];
-      const traverse = (items: any[]) => {
-        for (const item of items) {
-          if (!item.is_dir && /\.(md|markdown|txt)$/i.test(item.name)) {
-            list.push({
-              path: item.path,
-              name: item.name,
-              stem: item.name.replace(/\.(md|markdown|txt)$/i, ""),
-            });
-          }
-          if (item.children) traverse(item.children);
-        }
-      };
-      traverse(res);
-      this.workspaceFileCache = list;
-      return list;
-    } catch {
-      return [];
     }
   }
 
@@ -1225,7 +993,7 @@ class App {
     } catch {
       showToast("无法迁移标签页，原文档已保留", "error");
     } finally {
-      this.pendingTabSaves.delete(tab.id);
+      this.releaseTab(tab);
       try {
         localStorage.removeItem(transferKey);
         localStorage.removeItem(transferKey + "::ack");
@@ -1253,7 +1021,7 @@ class App {
 
     window.addEventListener("mousemove", (e) => {
       if (!isResizing) return;
-      const clampedWidth = Math.max(180, Math.min(e.clientX, 550));
+      const clampedWidth = Math.max(198, Math.min(e.clientX, 520, window.innerWidth - 340));
       document.documentElement.style.setProperty("--sidebar-width", `${clampedWidth}px`);
     });
 
@@ -1274,18 +1042,29 @@ class App {
 
   private initSidebarTabs() {
     const tabs = ["files", "outline", "search"];
-    tabs.forEach((tab) => {
-      document.getElementById(`tab-${tab}`)?.addEventListener("click", () => {
-        tabs.forEach((t) => {
-          document.getElementById(`tab-${t}`)?.classList.remove("active");
-          document.getElementById(`panel-${t}`)?.classList.remove("active");
+    const buttons = tabs.map((name) => document.getElementById("tab-" + name)!);
+    buttons.forEach((button, i) => {
+      button.addEventListener("keydown", (event) => {
+        const dest = event.key === "ArrowLeft" ? (i + tabs.length - 1) % tabs.length
+          : event.key === "ArrowRight" ? (i + 1) % tabs.length
+          : event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1
+          : event.key === "Enter" || event.key === " " ? i : -1;
+        if (dest < 0) return;
+        event.preventDefault();
+        buttons[dest].click();
+        if (dest !== i || tabs[i] !== "search") buttons[dest].focus();
+      });
+      button.addEventListener("click", () => {
+        buttons.forEach((item, j) => {
+          item.classList.toggle("active", i === j);
+          item.setAttribute("aria-selected", String(i === j));
+          item.tabIndex = i === j ? 0 : -1;
+          document.getElementById("panel-" + tabs[j])?.classList.toggle("active", i === j);
         });
-        document.getElementById(`tab-${tab}`)?.classList.add("active");
-        document.getElementById(`panel-${tab}`)?.classList.add("active");
-        if (tab === "search") {
+        if (tabs[i] === "search") {
+          this.search.resume();
           this.refreshSidebarTags();
-          const searchInput = document.getElementById("workspace-search-input") as HTMLInputElement;
-          searchInput?.focus();
+          document.getElementById("workspace-search-input")?.focus();
         }
       });
     });
@@ -1431,7 +1210,7 @@ class App {
       });
       if (choice !== "copy" || !stillOpen()) return false;
     } finally {
-      this.pendingTabSaves.delete(tab.id);
+      this.releaseTab(tab);
     }
     return this.saveFileAs(tab);
   }
@@ -1454,9 +1233,7 @@ class App {
       if (status) status.textContent = "保存中...";
     }
     try {
-      this.lastSelfSaveInfo = { path: pathKey(path), timestamp: Date.now() };
       await invoke("save_file_content", { path, content, expectedContent });
-      this.lastSelfSaveInfo = { path: pathKey(path), timestamp: Date.now() };
       // A rename/delete may have happened during the native write. Do not
       // reassign the old path or alter the active tab's state in that case.
       if (tab.filePath !== path || !tabs.getAllTabs().includes(tab)) return false;
@@ -1472,7 +1249,7 @@ class App {
         const interactive = !silent && tabs.getFocusedTab() === tab;
         this.noteSaveConflict(tab, !interactive);
         if (!interactive) return false;
-        this.pendingTabSaves.delete(tab.id);
+        this.releaseTab(tab);
         return await this.reviewSaveConflict(tab, false);
       }
       if (!silent) showToast(`保存文件失败: ${err}`, "error");
@@ -1482,7 +1259,7 @@ class App {
       }
       return false;
     } finally {
-      this.pendingTabSaves.delete(tab.id);
+      this.releaseTab(tab);
     }
   }
 
@@ -1503,6 +1280,7 @@ class App {
     }
     addRecentFile(path);
     if (tabs.getActiveTab()?.id === tab.id) {
+      this.startPage?.setPath(path);
       this.currentFilePath = path;
       this.savedContent = content;
       this.isModified = tab.isModified;
@@ -1532,7 +1310,7 @@ class App {
           showToast("副本不能使用原文件路径，请选择新文件名", "info");
           return false;
         }
-        this.pendingTabSaves.delete(tab.id);
+        this.releaseTab(tab);
         return await this.saveFile(false, tab);
       }
       tabs.flushTabEdits(tab);
@@ -1573,10 +1351,8 @@ class App {
       }
 
       if (!stillOpen()) return false;
-      this.lastSelfSaveInfo = { path: pathKey(targetPath), timestamp: Date.now() };
       const diskText = preserveDocumentEol(content, tab.savedContent);
       await invoke("save_file_content", { path: targetPath, content: diskText, createNew: copyOnly });
-      this.lastSelfSaveInfo = { path: pathKey(targetPath), timestamp: Date.now() };
       if (!stillOpen()) return false;
 
       // Only migrate in-editor image paths if the exact snapshot still lives
@@ -1605,14 +1381,30 @@ class App {
         : `另存为失败: ${err}`, "error");
       return false;
     } finally {
-      this.pendingTabSaves.delete(tab.id);
+      this.releaseTab(tab);
     }
   }
 
+  private beginWriting(text = "", title?: string) {
+    const view = this.editorView;
+    const tab = this.tabsManager?.getActiveTab();
+    if (!view || !tab || !this.startPage?.visible) return;
+    this.startPage.dismiss();
+    if (!tab.filePath && !view.state.doc.length && text) {
+      if (title) tab.title = title;
+      view.dispatch({ changes: { from: 0, insert: text }, selection: { anchor: text.indexOf("\n\n\n") + 2 } });
+      this.tabsManager?.flushTabEdits(tab);
+    }
+    view.focus();
+  }
+
   private async newFile() {
+    if (this.startPage?.visible) {
+      this.beginWriting();
+      return;
+    }
     if (this.tabsManager) {
-      const tab = this.tabsManager.createNewBlankTab("");
-      this.syncFromActiveTab(tab);
+      this.tabsManager.createNewBlankTab("");
       return;
     }
 
@@ -1673,7 +1465,7 @@ class App {
 
   private closeWorkspace() {
     ++this.workspaceSequence;
-    ++this.searchSequence;
+    this.search.setWorkspace(null);
     this.workspaceSwitchPending = false;
     clearTimeout(this.workspaceRefreshTimer);
     this.currentWorkspaceRoot = null;
@@ -1704,232 +1496,9 @@ class App {
     }
   }
 
-  /**
-   * 完整出版级 Markdown -> HTML 递归异步渲染管线：
-   * 支持：连续段落合并、引用块内递归块级语法、GitHub 风格 Callout 高亮卡片、[[Wiki Links]] 双链胶囊、
-   * ![[文档#标题]] 块级嵌入卡片、#多级标签、标准 W3C 嵌套列表树、Mermaid 矢量 SVG、KaTeX 公式及内联 Base64 图片。
-   */
-  private async renderMarkdownToHtmlBody(
-    md: string,
-    overrideDocPath?: string | null
-  ): Promise<string> {
-    const inlineImages = getPreferences().inlineExportImages !== false;
-    const effectiveDocPath =
-      overrideDocPath !== undefined ? overrideDocPath : this.currentFilePath;
-    const resolveImgSrc = async (rawSrc: string): Promise<string> => {
-      if (
-        !inlineImages ||
-        rawSrc.startsWith("http://") ||
-        rawSrc.startsWith("https://") ||
-        rawSrc.startsWith("data:")
-      ) {
-        return rawSrc;
-      }
-      try {
-        return await invoke<string>("read_image_base64", {
-          docPath: effectiveDocPath,
-          relPath: rawSrc,
-        });
-      } catch {
-        return rawSrc;
-      }
-    };
-
-    const showLineNumbers = getPreferences().showCodeLineNumbers;
-    const isDarkTheme = document.body.classList.contains("theme-night");
-
-    return renderMarkdownDocumentToHtml(md, {
-      fullMarkdown: md,
-      showLineNumbers,
-      isDarkTheme,
-      resolveImageSrc: resolveImgSrc,
-      highlightCodeBlockToHtml,
-      fetchTransclusionContent: fetchTransclusionSectionContent,
-    });
-  }
-
-  /**
-   * 全量无损打印 / 导出 PDF
-   */
-  private async printDocument() {
-    const targetView = this.tabsManager?.getFocusedView() || this.editorView;
-    const focusedTab = this.tabsManager?.getFocusedTab();
-    if (!targetView) return;
-    const docText = targetView.state.doc.toString();
-    const docPath = focusedTab ? focusedTab.filePath : this.currentFilePath;
-    const title = docPath
-      ? docPath.split(/[\\/]/).pop()!.replace(/\.(md|markdown|txt)$/i, "")
-      : focusedTab?.title.replace(/\.(md|markdown|txt)$/i, "") ||
-        "document-export";
-    const rawBodyHtml = await this.renderMarkdownToHtmlBody(docText, docPath);
-    const bodyHtml = quillaPluginRegistry.runExportHtmlTransformers(rawBodyHtml, "pdf");
-    const themeMeta = themeLoader.getThemeMeta();
-
-    openPdfExportModal({
-      title,
-      bodyHtml,
-      wordCount: countMixedWords(docText),
-      themeCss: themeMeta.css,
-      isDark: themeMeta.isDark,
-      onSystemPrintFallback: (compiledBodyHtml, pageCss) => {
-        let printStyle = document.getElementById("quilla-print-page-style") as HTMLStyleElement | null;
-        if (!printStyle) {
-          printStyle = document.createElement("style");
-          printStyle.id = "quilla-print-page-style";
-          document.head.appendChild(printStyle);
-        }
-        printStyle.textContent = pageCss;
-
-        let printMount = document.getElementById("quilla-print-mount");
-        if (!printMount) {
-          printMount = document.createElement("div");
-          printMount.id = "quilla-print-mount";
-          document.body.appendChild(printMount);
-        }
-        printMount.innerHTML = compiledBodyHtml;
-
-        const cleanup = () => {
-          if (printMount) printMount.innerHTML = "";
-          window.removeEventListener("afterprint", cleanup);
-        };
-        window.addEventListener("afterprint", cleanup);
-
-        setTimeout(() => {
-          window.print();
-        }, 60);
-      },
-    });
-  }
-
-  private async exportHtml() {
-    const targetView = this.tabsManager?.getFocusedView() || this.editorView;
-    const focusedTab = this.tabsManager?.getFocusedTab();
-    if (!targetView) return;
-    const docText = targetView.state.doc.toString();
-    const docPath = focusedTab ? focusedTab.filePath : this.currentFilePath;
-    const title = docPath
-      ? docPath.split(/[\\/]/).pop()!.replace(/\.(md|markdown|txt)$/i, "")
-      : focusedTab?.title.replace(/\.(md|markdown|txt)$/i, "") || "document-export";
-    const themeMeta = themeLoader.getThemeMeta();
-    const themeCss = themeMeta.css;
-    const studioCss = buildThemeStudioExportVariablesCss();
-    const isNight = themeMeta.isDark;
-    const bodyClass = isNight ? `theme-${themeMeta.id} theme-night` : `theme-${themeMeta.id}`;
-    const bodyHtml = await this.renderMarkdownToHtmlBody(docText, docPath);
-
-    const fullHtml = `<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>${this.escapeHtml(title)}</title>
-  <style>
-    ${themeCss}
-    ${studioCss}
-    body { max-width: 860px; margin: 40px auto; padding: 0 24px; line-height: var(--editor-line-height, 1.75); background-color: var(--surface-canvas, #ffffff); color: var(--text-color, #24292f); font-family: var(--font-sans, sans-serif); }
-    table.md-table { border-collapse: collapse; width: 100%; max-width: 100%; table-layout: fixed; margin: 1.2rem 0; }
-    table.md-table th, table.md-table td { border: 1px solid var(--border-color, #dfe2e5); padding: 8px 12px; min-width: 0 !important; word-break: break-word; overflow-wrap: anywhere; vertical-align: top; }
-    table.md-table.md-table-dense th, table.md-table.md-table-dense td { font-size: 12.5px; padding: 6px 8px; }
-    table.md-table.md-table-ultra-dense th, table.md-table.md-table-ultra-dense td { font-size: 11.5px; padding: 4px 6px; }
-    table.md-table th { background-color: var(--table-header-bg); font-weight: 600; border-bottom: 1px solid var(--border-strong); }
-    table.md-table th code, table.md-table td code { white-space: pre-wrap; word-break: break-all; }
-    .exported-code-card { margin: 1.2rem 0; border-radius: 8px; background: var(--code-bg); border: 1px solid var(--border-color); overflow: hidden; }
-    .exported-code-header { display: flex; align-items: center; justify-content: space-between; padding: 6px 14px; background: var(--code-header-bg); border-bottom: 1px solid var(--border-color); font-family: -apple-system, BlinkMacSystemFont, Consolas, sans-serif; font-size: 12px; color: var(--control-text-color, #57606a); }
-    .exported-code-dots { display: inline-flex; align-items: center; gap: 5px; margin-right: 8px; }
-    .exported-code-dots i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; }
-    .exported-code-dots i.dot-red { background: #ff5f56; }
-    .exported-code-dots i.dot-amber { background: #ffbd2e; }
-    .exported-code-dots i.dot-green { background: #27c93f; }
-    .exported-code-lang { font-weight: 700; letter-spacing: 0.05em; color: var(--primary-color); background: var(--action-soft); padding: 1px 7px; border-radius: 999px; font-size: 11px; }
-    .exported-code-meta { margin-left: auto; font-size: 11px; opacity: 0.72; }
-    pre { margin: 0; padding: 12px 16px; background: transparent; border: none; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; font-family: Consolas, "JetBrains Mono", monospace; font-size: 13px; line-height: 1.65; }
-    pre > code { background: transparent !important; border: none !important; padding: 0 !important; font-size: inherit !important; }
-    :not(pre) > code { font-family: Consolas, "JetBrains Mono", monospace; font-size: 87%; background-color: var(--code-inline-bg); padding: 2px 5px; border-radius: 4px; border: 1px solid var(--border-color, #dfe2e5); }
-    .exported-code-line {
-      position: relative;
-      display: block;
-      min-height: 1.65em;
-      line-height: 1.65;
-      white-space: pre-wrap !important;
-      word-break: break-word !important;
-      overflow-wrap: anywhere !important;
-    }
-    .exported-code-line[data-code-line] {
-      padding-left: 44px !important;
-    }
-    .exported-code-line[data-code-line]::before {
-      content: attr(data-code-line);
-      position: absolute;
-      left: 0;
-      top: 0;
-      bottom: 0;
-      width: 30px;
-      padding-right: 8px;
-      margin: 0;
-      text-align: right;
-      color: var(--control-text-color, #8c959f);
-      border-right: 1px solid var(--border-color, #d0d7de);
-      opacity: 0.68;
-      user-select: none;
-      box-sizing: border-box;
-    }
-    .cm-syn-keyword { color: var(--syn-keyword); font-weight: 600; }
-    .cm-syn-string { color: var(--syn-string); }
-    .cm-syn-comment { color: var(--syn-comment); font-style: italic; }
-    .cm-syn-number { color: var(--syn-number); }
-    .cm-syn-type { color: var(--syn-type); }
-    .cm-syn-function { color: var(--syn-function); }
-    .cm-syn-attr { color: var(--syn-attr); }
-    .cm-syn-operator { color: var(--syn-operator); }
-    blockquote { border-left: 3.5px solid var(--quote-border-color); margin: 1rem 0; padding: 4px 16px; color: var(--text-secondary); background: var(--quote-bg); }
-    .cm-callout-export { border: 1px solid var(--action-border); border-left: 4px solid var(--callout-note); border-radius: 6px; padding: 10px 16px; margin: 1rem 0; background: var(--callout-note-bg); }
-    .cm-callout-export.cm-callout-tip { border-color: var(--action-border); border-left-color: var(--callout-tip); background: var(--callout-tip-bg); }
-    .cm-callout-export.cm-callout-important { border-color: var(--action-border); border-left-color: var(--callout-important); background: var(--callout-important-bg); }
-    .cm-callout-export.cm-callout-warning { border-color: var(--action-border); border-left-color: var(--callout-warning); background: var(--callout-warning-bg); }
-    .cm-callout-export.cm-callout-caution { border-color: var(--action-border); border-left-color: var(--callout-caution); background: var(--callout-caution-bg); }
-    .cm-callout-header-widget { font-weight: 700; margin-bottom: 4px; color: var(--callout-note); }
-    .cm-callout-header-tip { color: var(--callout-tip); }
-    .cm-callout-header-important { color: var(--callout-important); }
-    .cm-callout-header-warning { color: var(--callout-warning); }
-    .cm-callout-header-caution { color: var(--callout-caution); }
-    .cm-wikilink, .cm-hashtag { color: var(--primary-color); background: var(--action-soft); padding: 1px 7px; border-radius: 10px; font-weight: 500; font-size: 0.92em; }
-    li.task-list-item { list-style: none; }
-    .md-mermaid-card { text-align: center; margin: 1.4rem 0; }
-    .cm-footnote-def { margin: 6px 0; padding-left: 12px; border-left: 2px solid var(--border-color, #d0d7de); font-size: 0.92em; color: var(--control-text-color, #57606a); }
-    .fn-backref { text-decoration: none; margin-left: 4px; color: var(--primary-color, #0969da); }
-    s, del { text-decoration: line-through; opacity: 0.75; }
-    .katex-mathml { display: none; }
-  </style>
-</head>
-<body id="write" class="${bodyClass}">
-${bodyHtml}
-</body>
-</html>`;
-
-    try {
-      const savePath: string | null = await invoke("select_export_html_path", {
-        defaultName: `${title}.html`,
-      });
-      if (savePath && savePath.trim()) {
-        await invoke("save_file_content", {
-          path: savePath.trim(),
-          content: fullHtml,
-        });
-        showToast("HTML 导出成功", "success");
-      }
-      return;
-    } catch {
-      const blob = new Blob([fullHtml], { type: "text/html;charset=utf-8" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${title}.html`;
-      a.click();
-      URL.revokeObjectURL(url);
-    }
-  }
-
   private handleContentChange(content: string, deltas?: TextDeltaPayload[]) {
+    if (content.length) this.startPage?.dismiss();
+    this.search.changed("document");
     const isDirty = !documentTextMatches(content, this.savedContent);
     this.isModified = isDirty;
     const activeTab = this.tabsManager?.getActiveTab();
@@ -2017,8 +1586,8 @@ ${bodyHtml}
     try {
       const files: FileItem[] = await invoke("list_workspace_files", { root: folderPath, treeOnly });
       if (seq !== this.workspaceSequence) return;
-      if (this.currentWorkspaceRoot !== folderPath) ++this.searchSequence;
       this.currentWorkspaceRoot = folderPath;
+      this.search.setWorkspace(folderPath);
       localStorage.setItem("typora_last_workspace", folderPath);
       document.body.classList.add("has-workspace");
 
@@ -2086,6 +1655,7 @@ ${bodyHtml}
     const normOld = pathKey(oldPath);
     if (normCur === normOld) {
       this.currentFilePath = newPath;
+      this.startPage?.setPath(newPath);
       setActiveDocumentPath(newPath);
       if (this.editorView) setViewDocumentPath(this.editorView, newPath);
       localStorage.setItem("typora_last_file", newPath);
@@ -2095,6 +1665,7 @@ ${bodyHtml}
       const rest = this.currentFilePath.slice(oldPath.length);
       const updated = newPath + rest;
       this.currentFilePath = updated;
+      this.startPage?.setPath(updated);
       setActiveDocumentPath(updated);
       if (this.editorView) setViewDocumentPath(this.editorView, updated);
       localStorage.setItem("typora_last_file", updated);
@@ -2107,16 +1678,32 @@ ${bodyHtml}
   }
 
   private handleFileDeleted(deletedPath: string) {
-    this.tabsManager?.handleFileDeleted(deletedPath);
+    const tabs = this.tabsManager;
+    if (!tabs) return;
+    const affected = tabs.getAllTabs().filter((tab) => tab.filePath && isPathWithin(tab.filePath, deletedPath));
+    for (const tab of affected) {
+      tabs.flushTabEdits(tab);
+      this.saveConflicts.delete(tab);
+      clearRecoverySnapshot(tab.filePath, tab.id);
+    }
+    tabs.handleFileDeleted(deletedPath);
+    for (const tab of affected) {
+      if (tab.isModified) saveRecoverySnapshot(null, tabs.getTabDocument(tab).toString(), tab.title, undefined, tab.id);
+    }
     if (!this.currentFilePath) return;
     const normCur = pathKey(this.currentFilePath);
     const normDel = pathKey(deletedPath);
     if (normCur === normDel || normCur.startsWith(normDel + "/")) {
       this.currentFilePath = null;
+      this.startPage?.setPath(null);
       setActiveDocumentPath(null);
       if (this.editorView) setViewDocumentPath(this.editorView, null);
       localStorage.removeItem("typora_last_file");
-      updateWindowTitle("未命名.md", this.isModified);
+      this.savedContent = "";
+      const active = tabs.getActiveTab();
+      this.isModified = active?.isModified ?? false;
+      updateWindowTitle(active?.title || "未命名.md", this.isModified);
+      if (active) this.updateSaveStatus(active);
       const treeContainer = document.getElementById("file-library-tree");
       syncActiveTreeItem(treeContainer, null);
     }
@@ -2150,19 +1737,18 @@ ${bodyHtml}
       }
 
       const fileName = filePath.split(/[\\/]/).pop() || "未命名.md";
-      this.currentFilePath = filePath;
-      this.savedContent = content;
-      this.isModified = false;
-      clearImageCache();
-      setActiveDocumentPath(filePath);
-      if (this.editorView) setViewDocumentPath(this.editorView, filePath);
-      addRecentFile(filePath);
-      localStorage.setItem("typora_last_file", filePath);
-
       if (this.tabsManager) {
-        const tab = this.tabsManager.openOrActivateFileTab(filePath, fileName, content, true);
-        this.syncFromActiveTab(tab);
+        // Flush the old tab while its recovery key and baseline still match.
+        this.tabsManager.openOrActivateFileTab(filePath, fileName, content, true);
+        addRecentFile(filePath);
       } else {
+        this.currentFilePath = filePath;
+        this.savedContent = content;
+        this.isModified = false;
+        clearImageCache();
+        setActiveDocumentPath(filePath);
+        addRecentFile(filePath);
+        localStorage.setItem("typora_last_file", filePath);
         updateWindowTitle(fileName, false);
         const saveStatus = document.getElementById("footer-save-status");
         if (saveStatus) {
@@ -2195,129 +1781,6 @@ ${bodyHtml}
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;")
       .replace(/'/g, "&#039;");
-  }
-
-  private highlightKeywordHtml(text: string, keyword: string): string {
-    if (!keyword) return this.escapeHtml(text);
-    const terms = keyword
-      .trim()
-      .split(/\s+/)
-      .filter(Boolean)
-      .map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-    if (terms.length === 0) return this.escapeHtml(text);
-    const re = new RegExp(`(${terms.join("|")})`, this.searchCaseSensitive ? "g" : "gi");
-    const parts = text.split(re);
-    return parts
-      .map((part, idx) =>
-        idx % 2 === 1
-          ? `<mark class="search-keyword-hit">${this.escapeHtml(part)}</mark>`
-          : this.escapeHtml(part)
-      )
-      .join("");
-  }
-
-  private async performSearch(keyword: string) {
-    const resultsContainer = document.getElementById("workspace-search-results");
-    const metaEl = document.getElementById("workspace-search-meta");
-    if (!resultsContainer) return;
-    const seq = ++this.searchSequence;
-
-    if (!keyword) {
-      resultsContainer.innerHTML = "";
-      metaEl?.classList.add("hidden");
-      return;
-    }
-
-    resultsContainer.innerHTML = `<div class="search-status-hint">搜索中...</div>`;
-    metaEl?.classList.add("hidden");
-
-    const workspaceRoot = this.currentWorkspaceRoot;
-    try {
-      const matches = await invoke<Array<{ file: string; line: number; text: string }>>(
-        "search_workspace_content",
-        { keyword, caseSensitive: this.searchCaseSensitive }
-      ).catch((error) => {
-        if (workspaceRoot) throw error;
-        return [];
-      });
-      if (seq !== this.searchSequence) return;
-      resultsContainer.innerHTML = "";
-      if (matches.length === 0) {
-        // 若未打开工作区但在当前文档中有匹配，展示当前文档内匹配行（支持多分词与 #标签 组合匹配）
-        const localDoc = this.editorView?.state.doc;
-        let localTotal = 0;
-        const localHits: Array<{ line: number; text: string }> = [];
-        if (localDoc) {
-          const terms = (this.searchCaseSensitive ? keyword : keyword.toLowerCase())
-            .split(/\s+/)
-            .filter(Boolean);
-          for (let i = 1; i <= localDoc.lines; i++) {
-            const lText = localDoc.line(i).text;
-            const hay = this.searchCaseSensitive ? lText : lText.toLowerCase();
-            if (terms.every((t) => hay.includes(t))) {
-              localTotal++;
-              if (localHits.length < 500) localHits.push({ line: i, text: lText.trim() });
-            }
-          }
-        }
-        if (localHits.length === 0) {
-          resultsContainer.innerHTML = `<div class="search-status-hint">无匹配结果</div>`;
-          return;
-        }
-        if (metaEl) {
-          metaEl.textContent = localTotal > localHits.length
-            ? `当前文档 ${localTotal} 处匹配，显示前 ${localHits.length} 处`
-            : `当前文档内共 ${localTotal} 处匹配`;
-          metaEl.classList.remove("hidden");
-        }
-        localHits.forEach((h) => {
-          const item = document.createElement("div");
-          item.className = "search-result-item";
-          item.innerHTML = `
-            <div class="search-result-file">当前文档</div>
-            <div class="search-result-text"><span class="search-result-line">L${h.line}</span> ${this.highlightKeywordHtml(h.text, keyword)}</div>
-          `;
-          item.addEventListener("click", () => {
-            if (this.editorView && this.editorView.state.doc === localDoc) {
-              pulseSearchMatch(this.editorView, h.line, keyword.split(/\s+/)[0] || keyword);
-            }
-          });
-          resultsContainer.appendChild(item);
-        });
-        return;
-      }
-
-      const fileSet = new Set(matches.map((m) => m.file));
-      if (metaEl) {
-        metaEl.textContent =
-          matches.length >= 500
-            ? `已展示前 500 处匹配（分布在 ${fileSet.size} 个文件中）`
-            : `共 ${matches.length} 处匹配（${fileSet.size} 个文件）`;
-        metaEl.classList.remove("hidden");
-      }
-
-      const primaryTerm = keyword.trim().split(/\s+/)[0] || keyword;
-      matches.forEach((m) => {
-        const item = document.createElement("div");
-        item.className = "search-result-item";
-        const fileName = m.file.split(/[\\/]/).pop() || m.file;
-        item.innerHTML = `
-          <div class="search-result-file" title="${this.escapeHtml(m.file)}">${this.escapeHtml(fileName)}</div>
-          <div class="search-result-text"><span class="search-result-line">L${m.line}</span> ${this.highlightKeywordHtml(m.text, keyword)}</div>
-        `;
-        item.addEventListener("click", () => {
-          this.loadFile(m.file).then((loaded) => {
-            if (loaded && this.editorView && this.currentFilePath && pathKey(this.currentFilePath) === pathKey(m.file)) {
-              pulseSearchMatch(this.editorView, m.line, primaryTerm);
-            }
-          });
-        });
-        resultsContainer.appendChild(item);
-      });
-    } catch {
-      if (seq !== this.searchSequence) return;
-      resultsContainer.innerHTML = `<div class="search-status-hint">搜索未完成，请重试</div>`;
-    }
   }
 
   private showThemePicker(e: MouseEvent) {

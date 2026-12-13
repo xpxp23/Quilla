@@ -47,6 +47,7 @@ ar t "${deb[0]}" | grep -Fx 'data.tar.xz'
 dpkg-deb -R "${deb[0]}" "$work/unpacked"
 cmp "$work/good" "$work/unpacked/opt/quilla/quilla-bin"
 cmp "$out/ABI-VERIFICATION-REPORT.txt" "$work/unpacked/opt/quilla/ABI-VERIFICATION-REPORT.txt"
+grep -Fx 'StartupWMClass=Quilla-bin' "$work/unpacked/usr/share/applications/quilla.desktop"
 if grep -q 'kysec_set' "$work/unpacked/DEBIAN/postinst"; then exit 1; fi
 if command -v desktop-file-validate >/dev/null; then
   desktop-file-validate "$work/unpacked/usr/share/applications/quilla.desktop"

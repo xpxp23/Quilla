@@ -2592,6 +2592,12 @@ function buildDecorations(view: EditorView): DecorationSet {
         prefixEnd = hEnd;
       }
 
+      // Blank Markdown separators already follow a paragraph or heading
+      // with its own padding. Keep a real, editable line for caret movement.
+      if (!trimmed && !activeCallout && !quoteMatch) {
+        addDeco(line.from, line.from, Decoration.line({ class: "cm-markdown-gap" }));
+      }
+
       // 2.7 O(1) 从行级 LRU 缓存提取当前行的列表标记与内联 Token
       const { tokens: acceptedTokens } = extractLineInlineTokensCached(text, prefixEnd);
 

@@ -86,9 +86,14 @@ async function run() {
   check(unconsumed && left.state.doc.toString() === "1. 项目", "候选词尚未落入 DOM 时 Enter 不触发列表续行");
   composition(right.contentDOM, "compositionstart");
   composition(left.contentDOM, "compositionend", "中");
+  const confirmation = pressEnter(left.contentDOM);
+  check(confirmation && left.state.doc.toString() === "1. 项目", "合成结束时的确认键不产生额外换行");
+  // CodeMirror also guards Safari's first post-composition key for 100ms.
+  // Test the independent editor guard first, then a fresh user keypress.
   await wait(70);
   check(!imeState.isViewComposing(left) && imeState.isViewComposing(right), "左右分屏输入法状态独立");
   composition(right.contentDOM, "compositionend");
+  await wait(60);
   pressEnter(left.contentDOM);
   check(left.state.doc.toString().includes("\n2. "), "结束合成后恢复列表续行");
 
@@ -149,8 +154,10 @@ async function run() {
   setActiveDocumentPath("/主屏/a.md", left);
   setViewDocumentPath(right, "/副屏/b.md");
   right.focus();
+  // The Tauri drop bridge is a lazy module on a cold Vite server.
+  for (let n = 0; n < 200 && !drops.length; n++) await wait(10);
   for (const drop of drops) drop({ payload: { type: "drop", paths: ["/图片/test.png"] } });
-  await wait(10);
+  for (let n = 0; n < 100 && !right.state.doc.toString().includes("drop.png"); n++) await wait(5);
   check(drops.length === 1 && copyPaths.join("") === "/副屏/b.md" &&
     right.state.doc.toString().includes("drop.png") && !left.state.doc.toString().includes("drop.png"),
     "Tauri 窗口拖入一次只投递给当前分屏，使用本视图目录");

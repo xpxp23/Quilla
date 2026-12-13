@@ -26,7 +26,6 @@ export interface KnowledgeGraphData {
 export interface TagCountItem {
   tag: string;
   count: number;
-  files: string[];
 }
 
 interface SimNode extends GraphNodeItem {
@@ -641,7 +640,7 @@ export async function renderSidebarTagsCloud(
   tags.forEach((t) => mergedMap.set(t.tag, { ...t }));
   localTagSet.forEach((t) => {
     if (!mergedMap.has(t)) {
-      mergedMap.set(t, { tag: t, count: 1, files: [] });
+      mergedMap.set(t, { tag: t, count: 1 });
     }
   });
 

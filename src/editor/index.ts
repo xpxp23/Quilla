@@ -1,8 +1,9 @@
 import { Annotation, EditorState, Extension, Prec, StateEffect, Transaction } from "@codemirror/state";
-import { EditorView, keymap, ViewPlugin, ViewUpdate } from "@codemirror/view";
+import { EditorView, keymap, placeholder, ViewPlugin, ViewUpdate } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, undo, redo } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
-import { defaultHighlightStyle, syntaxHighlighting } from "@codemirror/language";
+import { tags } from "@lezer/highlight";
+import { defaultHighlightStyle, HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import {
   livePreviewPlugin,
   activeDocumentPath,
@@ -44,6 +45,12 @@ import { setupWikiLinkInteractions, handleTagClickTrigger } from "./extensions/w
 import { isOutlineJumpLocked } from "../components/outline";
 import type { TextDeltaPayload } from "../components/auto-recovery";
 import { appendSequentialDeltas, wordCountField } from "./change-tracking";
+// The live preview paints heading levels and theme rules. The fallback
+// heading underline from CodeMirror would make titles look like links.
+const editorHighlight = HighlightStyle.define(
+  defaultHighlightStyle.specs.filter((style) => style.tag !== tags.heading)
+);
+
 export { countMixedWords } from "./change-tracking";
 import { invoke } from "@tauri-apps/api/core";
 
@@ -356,7 +363,8 @@ export function createEditor(
     wordCountField,
     pendingPlugin,
     inlineBoundaryCursorGuardExtension,
-    syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+    syntaxHighlighting(editorHighlight, { fallback: true }),
+    placeholder('开始写作，输入 / 选择格式'),
     imeGuardPlugin,
     attachmentTargetsPlugin,
     ...smartAutopairExtension(),

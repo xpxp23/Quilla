@@ -9,6 +9,11 @@ from playwright.sync_api import expect, sync_playwright
 
 STUB = r"""
 () => {
+  // This fixture contains two different Linux files (Note.md and note.md).
+  // Use the same path semantics when running the suite on Windows CI.
+  Object.defineProperty(navigator, "userAgent", {
+    value: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15", configurable: true,
+  });
   window.fixture = {
     contents: {"/home/k/Note.md": "First\r\nFirst", "/home/k/note.md": "Second"},
     nextOpen: "", picker: null, writes: [], pending: [], spawns: [],
@@ -19,6 +24,8 @@ STUB = r"""
     event: { listen: async (name, cb) => { f.events[name] = cb; return () => {}; } },
     invoke: async (command, args) => {
       switch (command) {
+        case "is_blank_new_window": return false;
+        case "select_workspace_folder": return "/home/k";
         case "select_open_file_path": return f.nextOpen;
         case "select_save_file_path": return new Promise(resolve => f.picker = resolve);
         case "get_cli_open_files": return f.cliFiles ?? [];
@@ -128,6 +135,8 @@ def test_app(page):
     expect(page.locator(".doc-tab-item")).to_have_count(2)
     expect(write).to_contain_text("First alpha later")
 
+    page.locator("#open-folder-empty-btn").click()
+    expect(page.locator("#workspace-folder-name")).to_have_text("k")
     page.locator("#tab-search").click()
     field = page.locator("#workspace-search-input")
     field.fill("anything")

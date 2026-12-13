@@ -39,6 +39,7 @@ export function addRecentFile(filePath: string) {
   list.unshift({ path: filePath, name: displayName(filePath), lastOpened: Date.now() });
   try {
     localStorage.setItem("typora_recent_files", JSON.stringify(list.slice(0, 20)));
+    window.dispatchEvent(new Event("quilla-recent-changed"));
   } catch (e) {
     // 历史记录写入失败不应导致文档打开/保存被报告为失败。
     console.warn("无法保存最近文件列表", e);
@@ -48,6 +49,7 @@ export function addRecentFile(filePath: string) {
 export function clearRecentFiles() {
   try {
     localStorage.removeItem("typora_recent_files");
+    window.dispatchEvent(new Event("quilla-recent-changed"));
   } catch (e) {
     console.warn("无法清空最近文件列表", e);
   }
