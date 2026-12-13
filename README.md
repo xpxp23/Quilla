@@ -1,6 +1,6 @@
-# Quilla (羽墨) v0.15.0 🖋️
+# Quilla (羽墨) v0.16.0 🖋️
 
-本地重构预览见 [Windows 与银河麒麟桌面 V10 SP1 使用及验收说明](docs/desktop-refactor.zh-CN.md)。已有会话会自动恢复，也可在左上角主菜单选择“从模板新建…”打开新首页。
+[下载 Windows x64 和银河麒麟 V10 SP1 x86_64 正式版](https://github.com/xpxp23/Quilla/releases/latest)。重构详情见 [Windows 与银河麒麟桌面 V10 SP1 使用及验收说明](docs/desktop-refactor.zh-CN.md)。已有会话会自动恢复，也可在左上角主菜单选择“从模板新建…”打开新首页。
 
 > **轻巧灵动，落墨成章** —— 基于 Rust + Tauri v1.8 + CodeMirror 6 Lezer AST 打造的高性能现代化所见即所得（WYSIWYG）Markdown 编辑器与本地双链知识库工作台。
 
@@ -10,7 +10,7 @@
 
 **Quilla（羽墨）** 是一款追求极致书写沉浸感、毫秒级冷启动与本地知识网络连接的现代 Markdown 桌面编辑器。
 
-**Quilla v0.15.0** 选用 **Rust** 作为底层系统核心（基于 `ropey` $O(\log N)$ UTF-16 精准增量文本绳与 `rayon` 多线程检索引擎），依托 **Tauri v1.8** 轻量级系统 WebView 架构，并在前端全面接入 **CodeMirror 6 原生 Lezer 增量语法树（`syntaxTree(state)`）** 与 **真实 DOM 几何 + Pointer Events 统一交互引擎**，完整实现了 **块手柄与右键批量命令菜单（Turn Into / 克隆 / 移动）**、**思源笔记式大纲多选与带子标题一键点选转换**、**顶部多文档标签右键管理**、**多语言代码块智能格式化与超长代码折叠**、**`![[文档#标题]]` 块级嵌入引用**、**YAML 属性原位编辑卡片**、**交互式双链知识图谱 (`Ctrl+G`)**、**本地时间机器版本历史 (`Ctrl+Alt+H`)** 以及 **深度兼容的 Word (`.doc`) / 社交长图海报 (`.png`) / 微信公众号富文本发布套件**。
+**Quilla v0.16.0** 选用 **Rust** 作为底层系统核心（基于 `ropey` $O(\log N)$ UTF-16 精准增量文本绳与 `rayon` 多线程检索引擎），依托 **Tauri v1.8** 轻量级系统 WebView 架构，并在前端全面接入 **CodeMirror 6 原生 Lezer 增量语法树（`syntaxTree(state)`）** 与 **真实 DOM 几何 + Pointer Events 统一交互引擎**，完整实现了 **块手柄与右键批量命令菜单（Turn Into / 克隆 / 移动）**、**思源笔记式大纲多选与带子标题一键点选转换**、**顶部多文档标签右键管理**、**多语言代码块智能格式化与超长代码折叠**、**`![[文档#标题]]` 块级嵌入引用**、**YAML 属性原位编辑卡片**、**交互式双链知识图谱 (`Ctrl+G`)**、**本地时间机器版本历史 (`Ctrl+Alt+H`)** 以及 **深度兼容的 Word (`.doc`) / 社交长图海报 (`.png`) / 微信公众号富文本发布套件**。
 
 ---
 
@@ -72,11 +72,11 @@ bash scripts/build-kylin-linux.sh
 
 ### 使用与排查
 
-- `quilla_0.15.0_amd64_kylin-v10-sp1.deb`：用系统软件包安装器打开。安装脚本不修改系统执行控制策略。
-- `quilla-v0.15.0-kylin-v10-sp1-portable-x86_64.tar.gz`：解压后在目录中运行 `./quilla`。便携版仍需上述系统运行库，无须替换系统文件。
+- `quilla_0.16.0_amd64_kylin-v10-sp1.deb`：用系统软件包安装器打开。安装脚本不修改系统执行控制策略。
+- `quilla-v0.16.0-kylin-v10-sp1-portable-x86_64.tar.gz`：解压后在目录中运行 `./quilla`。便携版仍需上述系统运行库，无须替换系统文件。
 - 窗口白屏、闪烁或虚拟机输入卡死时，可运行 `./quilla --safe-render`（安装版使用 `quilla --safe-render`）启动独立的兼容渲染进程。保留系统输入法配置。用 `--new-window` 新开窗口；普通文件参数会转给主实例。
 
-GitHub Actions 对分支与 PR 仅上传构建制品。只有推送与包版本匹配的 `v*` 标签才会尝试上传到已有 Release。上线前请在目标设备完成[麒麟与 Windows 验收清单](docs/audit-kylin-v10-sp1.zh-CN.md)。
+分支与 PR 只生成测试制品。发布时同步各处版本号，添加 docs/releases/vX.Y.Z.md 发布说明，再推送对应的 vX.Y.Z 标签。GitHub Actions 会在 Windows 和麒麟构建及校验都成功后创建 Release，附上程序包、ABI 报告和 SHA256SUMS.txt。上线前请在目标设备完成[麒麟与 Windows 验收清单](docs/audit-kylin-v10-sp1.zh-CN.md)。
 
 ---
 

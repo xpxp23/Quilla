@@ -1,8 +1,8 @@
 {
   "name": "quilla",
   "private": true,
-  "version": "0.15.0",
-  "description": "Quilla (羽墨) v0.15.0 - Modern WYSIWYG Markdown Editor & Local Knowledge Base rewritten in Rust (Windows & Kylin OS V10 SP1 / V11 2503 Multi-Arch)",
+  "version": "0.16.0",
+  "description": "Quilla (羽墨) v0.16.0 - Modern WYSIWYG Markdown Editor & Local Knowledge Base rewritten in Rust (Windows & Kylin OS V10 SP1 / V11 2503 Multi-Arch)",
   "type": "module",
   "scripts": {
     "dev": "vite",

@@ -2,7 +2,7 @@
 
 本次以 [quilla-ux-round2 的 f4a3e0e](https://github.com/xpxp23/Quilla/commit/f4a3e0e7874e5c6777676874fd660791bc7325d8) 为基线。核对时，公开仓库默认分支 main 位于 [5adf405](https://github.com/xpxp23/Quilla/commit/5adf4051f9401ac0b87d03fb374ee1743b7519f7)。工作分支包含 main，另有 5 个提交。旧工作区从 547e566 快进了 36 个提交。
 
-本轮沿用 0.15.0 版本号，构建产物是本地预览版。为了避免与旧程序混淆，全部放在 dist-desktop 下，仓库根目录的旧包保持原样。当前交付的 Windows 和银河麒麟桌面 V10 SP1 程序均为 x86_64 架构。
+本地验收时使用的 0.15.0 预览包保留在 dist-desktop 下。正式版使用独立的 0.16.0 版本号，从 [GitHub Releases](https://github.com/xpxp23/Quilla/releases/tag/v0.16.0) 下载。Windows 和银河麒麟桌面 V10 SP1 程序均为 x86_64 架构。
 
 ## 从写作开始
 

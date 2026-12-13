@@ -3,9 +3,9 @@ name: Build Quilla Linux (Kylin OS V10 SP1 glibc 2.31 + webkit2gtk-4.0 & Hygon C
 on:
   push:
     branches: [ main, master ]
-    tags: [ 'v*' ]
   pull_request:
     branches: [ main, master ]
+  workflow_call:
   workflow_dispatch:
 
 jobs:
@@ -54,23 +54,3 @@ jobs:
             dist-kylin/*.tar.gz
             dist-kylin/ABI-VERIFICATION-REPORT.txt
           if-no-files-found: error
-
-  publish:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: build-kylin-v10-sp1-hygon3350
-    runs-on: ubuntu-22.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: Quilla-Kylin-V10-SP1-Linux-x86_64
-          path: dist-kylin
-      - name: Publish assets only for the matching, existing release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          version="$(dpkg-deb -f dist-kylin/*.deb Version)"
-          test "v$version" = "$GITHUB_REF_NAME"
-          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            dist-kylin/*.deb dist-kylin/*.tar.gz dist-kylin/ABI-VERIFICATION-REPORT.txt --clobber

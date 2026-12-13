@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Quilla (羽墨) v0.15.0 — 银河麒麟高级服务器操作系统 V11 2503 原生构建与打包脚本
+# Quilla (羽墨) v0.16.0 — 银河麒麟高级服务器操作系统 V11 2503 原生构建与打包脚本
 # 目标基线：内核 6.6.0 · glibc 2.38 · GCC 12.3.1 · x86_64 / AArch64 / LoongArch64 · KVM/QEMU
 # ==============================================================================
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-VERSION="0.15.0"
+VERSION="0.16.0"
 ARCH="$(uname -m)"
 
 echo "=== Quilla (羽墨) v${VERSION} · 银河麒麟 V11 2503 (${ARCH}) 原生构建管线 ==="

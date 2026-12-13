@@ -1,0 +1,85 @@
+name: Publish Quilla desktop release
+
+on:
+  push:
+    tags: ['v*']
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate release tag and notes
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
+          test -s "docs/releases/$GITHUB_REF_NAME.md"
+
+  windows:
+    needs: version
+    uses: ./.github/workflows/desktop-checks.yml
+
+  kylin:
+    needs: version
+    uses: ./.github/workflows/build-linux-kylin.yml
+
+  publish:
+    runs-on: ubuntu-22.04
+    needs: [windows, kylin]
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: Quilla-Windows-x64
+          path: build/windows
+      - uses: actions/download-artifact@v4
+        with:
+          name: Quilla-Kylin-V10-SP1-Linux-x86_64
+          path: build/kylin
+      - name: Verify both platforms and generate checksums
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          mkdir release
+          test -s build/windows/quilla.exe
+          file build/windows/quilla.exe | grep -F 'PE32+' | grep -F 'x86-64'
+          cp build/windows/quilla.exe release/Quilla.exe
+          zip -j "release/Quilla-${GITHUB_REF_NAME}-Portable-x64.zip" release/Quilla.exe LICENSE
+          unzip -p "release/Quilla-${GITHUB_REF_NAME}-Portable-x64.zip" Quilla.exe | cmp - release/Quilla.exe
+          deb="build/kylin/quilla_${version}_amd64_kylin-v10-sp1.deb"
+          portable="build/kylin/quilla-${GITHUB_REF_NAME}-kylin-v10-sp1-portable-x86_64.tar.gz"
+          report=build/kylin/ABI-VERIFICATION-REPORT.txt
+          test "$(dpkg-deb -f "$deb" Version)" = "$version"
+          test "$(dpkg-deb -f "$deb" Architecture)" = amd64
+          dpkg-deb -x "$deb" build/package
+          bin=build/package/opt/quilla/quilla-bin
+          test -x "$bin"
+          tar -xOzf "$portable" "Quilla-${GITHUB_REF_NAME}-Kylin-V10-SP1-x86_64/quilla-bin" | cmp - "$bin"
+          grep -Fx "Binary SHA256: $(sha256sum "$bin" | cut -d' ' -f1)" "$report"
+          cp "$deb" "$portable" "$report" release/
+          cd release
+          sha256sum * > SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+      - name: Create GitHub Release with verified artifacts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Quilla 羽墨 $GITHUB_REF_NAME · Windows 与银河麒麟 V10 SP1" \
+            --notes-file "docs/releases/$GITHUB_REF_NAME.md" release/*
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json url,assets

@@ -13,7 +13,8 @@ fs.readFileSync = function (...args) {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
 
-console.log("=== Quilla (羽墨) v0.15.0 自动化回归与架构完整性验证 ===");
+const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, "package.json"), "utf-8"));
+console.log("=== Quilla (羽墨) v" + pkg.version + " 自动化回归与架构完整性验证 ===");
 
 // 1. 静态源码架构、历史防回归与 v0.8 / v0.9 / v0.10.x 全量修复及新特性验证
 {
@@ -338,21 +339,16 @@ console.log("=== Quilla (羽墨) v0.15.0 自动化回归与架构完整性验证
   console.log("✓ [1/5] 静态源码架构、历史回归项与 v0.10.0 三阶段全部新特性检查通过");
 }
 
-// 2. 版本号一致性验证 (0.12.0)
+// 2. 版本号一致性验证
 {
-  const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, "package.json"), "utf-8"));
   const tauriConf = JSON.parse(
     fs.readFileSync(path.join(rootDir, "src-tauri/tauri.conf.json"), "utf-8")
   );
   const cargoToml = fs.readFileSync(path.join(rootDir, "src-tauri/Cargo.toml"), "utf-8");
   const indexHtml = fs.readFileSync(path.join(rootDir, "index.html"), "utf-8");
 
-  assert.equal(pkg.version, "0.15.0", "package.json 版本号必须为 0.15.0");
-  assert.equal(
-    tauriConf.package?.version || tauriConf.version,
-    "0.15.0",
-    "tauri.conf.json 版本号必须为 0.15.0"
-  );
+  assert.match(pkg.version, /^\d+\.\d+\.\d+$/, "package.json 应使用三段式发布版本号");
+  assert.equal(tauriConf.package?.version || tauriConf.version, pkg.version, "Tauri 与 package.json 版本不一致");
   assert.equal(
     Array.isArray(tauriConf.tauri?.bundle?.deb?.depends) &&
       tauriConf.tauri.bundle.deb.depends.includes("libwebkit2gtk-4.0-37") &&
@@ -360,18 +356,13 @@ console.log("=== Quilla (羽墨) v0.15.0 自动化回归与架构完整性验证
     true,
     "tauri.conf.json 必须原生声明银河麒麟 V10 SP1 的 libwebkit2gtk-4.0-37 与 libsoup2.4-1 依赖"
   );
-  assert.equal(
-    cargoToml.includes('version = "0.15.0"'),
-    true,
-    "Cargo.toml 版本号必须为 0.15.0"
-  );
-  assert.equal(
-    indexHtml.includes("Quilla (羽墨) v0.15.0"),
-    true,
-    "index.html 标题版本号必须为 v0.15.0"
-  );
-
-  console.log("✓ [2/7] 全工程版本号 (v0.15.0) 与 Tauri v1.8 (webkit2gtk-4.0) 配置验证通过");
+  const cargoLock = fs.readFileSync(path.join(rootDir, "src-tauri/Cargo.lock"), "utf-8");
+  const guide = fs.readFileSync(path.join(rootDir, "src/components/shortcut-guide.ts"), "utf-8");
+  assert.equal(cargoToml.match(/^version\s*=\s*"([^"]+)"/m)?.[1], pkg.version, "Cargo.toml 版本不一致");
+  assert.equal(cargoLock.match(/^name = "quilla"\nversion = "([^"]+)"/m)?.[1], pkg.version, "Cargo.lock 版本不一致");
+  assert.ok(indexHtml.includes("Quilla (羽墨) v" + pkg.version), "窗口标题版本不一致");
+  assert.ok(guide.includes("Quilla v" + pkg.version), "快捷键指南版本不一致");
+  console.log("✓ [2/7] 全工程版本号 v" + pkg.version + " 与 Tauri v1.8 (webkit2gtk-4.0) 配置验证通过");
 }
 
 // 3. 统一内联词法解析器 (inline-tokenizer.ts) 与 Myers Diff 运行时逻辑验证
